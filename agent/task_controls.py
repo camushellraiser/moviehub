@@ -87,6 +87,12 @@ def execute(local,password,worker,device,job):
 
 def process_controls(session,local,token,url,key,owner,device,password,worker,rows,parse_tasks):
     """Feature is optional until its SQL migration exists; never break the monitor."""
+    # Probe the configured translator independently of the BitComet status.
+    try:
+        from moviehub_health import publish_translator
+        publish_translator(session,url,key,token,device)
+    except Exception as exc:
+        logging.warning('Translator health probe unavailable: %s',type(exc).__name__)
     # Record completed tasks before a remote control or subtitle worker can retire them.
     try:
         from moviehub_history import sync_history
