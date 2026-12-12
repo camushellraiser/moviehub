@@ -5,12 +5,12 @@ $agent = Join-Path $root $agentName
 $python = (Get-Command python.exe -ErrorAction Stop).Source
 if (!(Test-Path $agent)) { throw "MovieHub v1.4 not found: $agent" }
 $files = @{
-    'task_controls.py' = '1405e7917f10ffd40817b1ce43661340ac37d151b6cfc7c5a7934f94b70d9a18'
+    'task_controls.py' = 'ef86e340f69dd9c9cac7c8dae5cb3c10d261a07c93bbda50dbb1dff23e5b7db9'
     'patch_controls.py' = 'be1d04346edd07ccea7b2d4cb2412fac34f72bc6d5404d14fa096b57e1e10680'
-    'bitcomet_details.py' = '06a0ceceb0fee9bbe834fd28f043a48c6705bd323bd1800a816231cdf0e1c7c0'
+    'bitcomet_details.py' = '52830a82b38aa7521162b0c6f156e40623bc041539433b6a858d79225aa74f00'
     'subtitle_worker.py' = '531700c30a5a00639f7f236aadd20ace78ade460d333e55b63003cce1c13e446'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/194a774e759d1bdbfb9d3f6543696c7b5a40c1a8/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/e10d5d68ac0a5115610120cd83feb03804ad3cd7/agent/'
 $staging = Join-Path $env:TEMP ('MovieHubControls-' + [guid]::NewGuid())
 $backup = Join-Path $root ('backup-controls-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 $install = @('task_controls.py','bitcomet_details.py','subtitle_worker.py',$agentName)
