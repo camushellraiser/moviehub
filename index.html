@@ -87,10 +87,13 @@ function updateReceipt(job){
   const task=id&&rows.find(t=>String(t.task_id)===id);
   const status=String(task?.status||'').toLowerCase();
   const complete=task&&pct(task)>=100;
-  const downloading=task&&(status==='downloading'||Number(task.download_speed)>0)&&!complete;
-  showReceipt(complete?'✓ Descarga completada':downloading?'↓ Descargando en HP':'✓ Agregada a BitComet', (job.result||'')+' · '+(complete?'La descarga terminó.':downloading?'La descarga está en curso.':task&&['paused','stopped'].includes(status)?'Tarea detenida. Pulsa Reanudar en Descargas.':'La tarea se agrega inicialmente detenida. Revisa su estado en Descargas.'),summary);
+  const stopped=task&&['paused','stopped'].includes(status);
+  const downloading=task&&!stopped&&!complete&&(status==='downloading'||Number(task.download_speed)>0);
+  const started=/Inicio automático confirmado/i.test(job.result||'');
+  const alreadyComplete=/Archivos ya completos/i.test(job.result||'');
+  showReceipt(complete||alreadyComplete?'✓ Descarga completada':downloading?'↓ Descargando en HP':stopped?'✓ Agregada a BitComet':started?'✓ Inicio automático confirmado':'✓ Agregada a BitComet', (job.result||'')+' · '+(complete||alreadyComplete?'Los archivos están completos.':downloading?'La descarga está en curso.':stopped?'Tarea detenida. Consulta Descargas.':started?'BitComet inició la tarea. Consulta el progreso en Descargas.':'Revisa el estado de la tarea en Descargas.'),summary);
   remoteView.hidden=false;
- }else if(state==='review'||state==='error'||state==='failed'){showReceipt('Requiere revisión',job.result||'Consulta las solicitudes antes de volver a enviar.',summary);}
+ }else if(state==='review'||state==='error'||state==='failed'){showReceipt('Requiere revisión',job.result||'Consulta las solicitudes antes de volver a enviar.',summary);remoteView.hidden=!/BitComet ID:\s*\d+/i.test(job.result||'');}
  else showReceipt(state==='processing'?'Procesando en HP':'Solicitud recibida',state==='processing'?'El agente está agregando la tarea.':'Esperando que el agente confirme la recepción.',summary);
 }
 remoteView.onclick=()=>{dash.querySelector('[data-view="downloads"]').click();dash.querySelector('#search').value='';dash.querySelector('[data-filter="all"]').click();refresh();};
