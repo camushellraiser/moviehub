@@ -12,6 +12,8 @@
 #remoteSend:disabled{opacity:.5}
 .import-receipt{border:1px solid #466759;background:#172a2a;border-radius:12px;padding:12px;margin:14px 0;overflow-wrap:anywhere}
 .import-receipt strong{color:#83dfb9}.import-receipt p{font-size:13px;margin:8px 0}
+</style><style>
+.device-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}.device-pair>div{background:#141927;border:1px solid #343c50;border-radius:12px;padding:12px}.device-pair p{font-size:13px;margin:5px 0 0;overflow-wrap:anywhere}.device-pair p.online{color:#65d9a5}.movie-notices{margin:10px 0 14px;padding:12px;border:1px solid #343c50;border-radius:12px;background:#141927}.movie-notices summary{cursor:pointer;font-size:14px;font-weight:600;color:#e4deff}.movie-notices button{font-size:12px;padding:9px;margin-top:8px}.movie-notices p{font-size:13px}.movie-notices input{font-size:14px}.movie-heading{display:flex;gap:14px;align-items:flex-start;margin:0 0 12px;min-width:0}.movie-heading-body{min-width:0;flex:1}.movie-heading h3{font-size:clamp(17px,4.5vw,22px);line-height:1.25;overflow-wrap:anywhere;margin:2px 0 10px}.movie-poster{width:76px;aspect-ratio:2/3;flex:none;background:linear-gradient(145deg,#30314b,#15192a);border:1px solid #42435e;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:27px;color:#8175b1;overflow:hidden}.movie-poster a,.movie-poster img{width:100%;height:100%;display:block}.movie-poster img{object-fit:cover}.movie-tags{display:flex;flex-wrap:wrap;gap:5px}.movie-tags span{padding:4px 7px;font-size:11px;font-weight:600;line-height:1.2;background:#252a40;color:#cfc7ff;border:1px solid #41445d;border-radius:6px}.movie-file-detail{font-size:12px;color:#aab2c7;margin:8px 0}.movie-file-detail summary{cursor:pointer}.movie-file-detail p{font-size:12px;overflow-wrap:anywhere}.history-card .movie-heading h3{margin:2px 0 8px}@media(max-width:380px){.movie-heading{gap:10px}.movie-poster{width:62px}.device-pair>div{padding:9px}}@media(min-width:700px){.movie-poster{width:92px}}
 </style></head><body><main><header><img src="icon.svg" alt=""><div><h1>MovieHub</h1><small>Personal download manager</small></div></header><section><small>HP Desktop · Conexión pendiente</small><h2>Tu centro de descargas</h2><p>Gestiona archivos autorizados desde tu iPhone. Tu carpeta de destino seguirá siendo Películas.</p></section><nav aria-label="Secciones"><button aria-selected="true" data-tab="explorar">Explorar</button><button aria-selected="false" data-tab="descargas">Descargas</button><button aria-selected="false" data-tab="historial">Historial</button></nav><section id="panel" aria-live="polite"><h2>Explorar</h2><p>Catálogo pendiente de conectar. No hay descargas activas desde MovieHub.</p></section><footer>Developed by A.L.</footer></main><script>const views={explorar:['Explorar','Catálogo pendiente de conectar.'],descargas:['Descargas','El agente de Windows todavía no está conectado.'],historial:['Historial','No hay historial disponible hasta conectar el agente.']};document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-selected',String(x===b)));const v=views[b.dataset.tab];document.querySelector('#panel h2').textContent=v[0];document.querySelector('#panel p').textContent=v[1]});</script><script type="module">
 import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 const db=createClient('https://nqmqqpbnjwohysdloydf.supabase.co','sb_publishable_RtDpTKzuxTMhEccKEY9GdA_qy026x0c');
@@ -115,7 +117,8 @@ remoteSend.onclick=async()=>{
  const file=inspectedFile,activeSession=session,summary=selectionText(snap)+' · '+snap.files.filter(f=>isVideo(f)||isSrt(f)).map(f=>f.name).join(' · ');
  lastSubmission=null;++queueRefreshSeq;sending=true;picker.disabled=true;urlImport.querySelector('button').disabled=true;syncSelection();
  showReceipt('Enviando selección','Guardando la solicitud…',summary);
- try{const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ try{const duplicates=await duplicateFor(snap);if(session?.user?.id!==activeSession?.user?.id)return;if(duplicates.length&&!confirm('Ya hay una versión con el mismo título, año y calidad:\n'+duplicates.join('\n')+'\n\n¿Enviar otra de todas formas?')){showReceipt('Envío cancelado','La selección se conservó.',summary);return;}
+ const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
  const payload=btoa(binary);if(payload.length>11000000)throw Error('Torrent demasiado grande para la cola.');
  if(session?.user?.id!==activeSession?.user?.id)return;
  const {data,error}=await db.from('moviehub_queue').insert({torrent_file:payload,file_selection:snap.mask}).select('id').single();if(error)throw error;if(session?.user?.id!==activeSession?.user?.id)return;
@@ -141,10 +144,10 @@ function renderHistory(){
  if(!historyRows.length){list.textContent='No hay películas con estos criterios.';return;}
  for(const item of historyRows){
   const card=document.createElement('article');card.className='history-card';
-  const title=document.createElement('h3');title.textContent=item.title;card.append(title);
+  card.append(movieHeader(movieInfo(item.title,item.quality)));
   const tags=document.createElement('div');tags.className='history-tags';
   const tag=text=>{const span=document.createElement('span');span.className='history-tag';span.textContent=text;tags.append(span)};
-  tag(item.quality||'Calidad no indicada');
+  if(!item.quality)tag('Calidad no indicada');
   const size=Number(item.size_bytes);tag(size>0?(size>=1e9?(size/1e9).toFixed(2)+' GB':(size/1e6).toFixed(1)+' MB')+(item.size_kind==='video'?' · video':' · descarga'):'Tamaño no disponible');
   if(item.source==='receipt')tag('Registro recuperado');
   card.append(tags);
@@ -224,7 +227,11 @@ async function sendAction(task,action){
   }catch(e){localPending.delete(task.control_fingerprint);dash.querySelector('#taskControlNotice').textContent='No se pudo enviar: '+e.message;render()}
 }
 const pct=t=>Math.max(0,Math.min(100,Number(t.progress)||0));
-function render(){const list=dash.querySelector('#tasks');list.replaceChildren();const currentRows=shownRows(),done=currentRows.filter(t=>pct(t)>=100).length;dash.querySelector('#metrics').innerHTML=[['Total',currentRows.length],['Pendientes',currentRows.length-done],['Completadas',done]].map(([label,n])=>'<div class="metric"><small>'+label+'</small><strong>'+n+'</strong></div>').join('');const q=dash.querySelector('#search').value.toLowerCase();const visible=currentRows.filter(t=>(filter==='all'||(filter==='done'?pct(t)>=100:pct(t)<100))&&String(t.name||'').toLowerCase().includes(q));if(!visible.length)list.textContent='No hay tareas para mostrar.';for(const task of visible){const a=document.createElement('article'),name=document.createElement('strong'),p=document.createElement('p'),bar=document.createElement('progress');name.textContent=displayName(task);const states={running:'En ejecución',stopped:'Detenida',downloading:'Descargando',seeding:'Compartiendo',paused:'Pausada',completed:'Completada',waiting:'En espera'};const size=Number(task.size_bytes);p.textContent=(pct(task)>=100?'Completada':isMagnet(task)&&pct(task)===0&&task.control_state!=='stopped'?'Esperando metadatos':states[String(task.status).toLowerCase()]||task.status||'Sin estado')+' · '+pct(task).toFixed(1)+'%'+(size>0?' · '+(size/1e9).toFixed(2)+' GB':'');bar.max=100;bar.value=pct(task);bar.setAttribute('aria-label','Progreso');const speed=document.createElement('p');const fmt=v=>v==null?'—':(Number(v)/1024).toFixed(1)+' KB/s';speed.textContent='↓ '+fmt(task.download_speed)+'   ↑ '+fmt(task.upload_speed);a.append(name,p,bar,speed);const key=movieKey(task);if(key&&currentRows.filter(x=>movieKey(x)===key).length>1){const note=document.createElement('p');note.className='control-note';note.textContent='Hay otra tarea con el mismo título. Revisa su calidad y progreso.';a.append(note);}if(task.subtitle_status){const label=document.createElement('p'),sb=document.createElement('progress');const total=Number(task.subtitle_total)||0,done=Number(task.subtitle_done)||0;label.textContent='Subtítulos · '+({translating:'Traduciendo',ready:'Listo en español',error:'Requiere revisión',waiting:'Esperando servicio · reintento automático',auth_error:'Error de autenticación · reintento automático',waiting_files:'Esperando archivos',spanish:'Español original · sin traducción',no_subtitles:'Sin archivos SRT disponibles',no_supported_language:'Sin SRT en español o inglés identificado',review_language:'Revisar idioma del SRT',multiple_videos:'Revisar: varios videos',finalizing:'Verificando respaldo y retirando tarea',replaced:'Español listo · original respaldado',replacement_waiting:'Traducción lista · sustitución en espera',replacement_review:'Traducción lista · sustitución requiere revisión',queued_retry:'Reintento en cola'}[task.subtitle_status]||task.subtitle_status)+(total?' · '+done+'/'+total+' diálogos · '+Math.floor(100*done/total)+'%':'');a.append(label);if(total){sb.max=total;sb.value=done;sb.style.accentColor='#a99aff';sb.setAttribute('aria-label','Progreso de traducción');a.append(sb);}}controlsFor(task,a);list.append(a)}}
+function render(){const list=dash.querySelector('#tasks');list.replaceChildren();const currentRows=shownRows(),done=currentRows.filter(t=>pct(t)>=100).length;dash.querySelector('#metrics').innerHTML=[['Total',currentRows.length],['Pendientes',currentRows.length-done],['Completadas',done]].map(([label,n])=>'<div class="metric"><small>'+label+'</small><strong>'+n+'</strong></div>').join('');const q=dash.querySelector('#search').value.toLowerCase();const visible=currentRows.filter(t=>(filter==='all'||(filter==='done'?pct(t)>=100:pct(t)<100))&&String(t.name||'').toLowerCase().includes(q));if(!visible.length)list.textContent='No hay tareas para mostrar.';for(const task of visible){const a=document.createElement('article'),name=document.createElement('strong'),p=document.createElement('p'),bar=document.createElement('progress');const movie=isMagnet(task)?{title:displayName(task),year:'',tags:[],identity:''}:movieInfo(task.name);const states={running:'En ejecución',stopped:'Detenida',downloading:'Descargando',seeding:'Compartiendo',paused:'Pausada',completed:'Completada',waiting:'En espera'};const size=Number(task.size_bytes);p.textContent=(pct(task)>=100?'Completada':isMagnet(task)&&pct(task)===0&&task.control_state!=='stopped'?'Esperando metadatos':states[String(task.status).toLowerCase()]||task.status||'Sin estado')+' · '+pct(task).toFixed(1)+'%'+(size>0?' · '+(size/1e9).toFixed(2)+' GB':'');bar.max=100;bar.value=pct(task);bar.setAttribute('aria-label','Progreso');const speed=document.createElement('p');const fmt=v=>v==null?'—':(Number(v)/1024).toFixed(1)+' KB/s';const active=!['paused','stopped','waiting'].includes(String(task.control_state||task.status).toLowerCase())&&deviceOnline&&pct(task)<100;
+const eta=active&&size>0&&Number(task.download_speed)>0?durationLabel(size*(1-pct(task)/100)/Number(task.download_speed)):'';
+speed.textContent='↓ '+fmt(task.download_speed)+'   ↑ '+fmt(task.upload_speed)+(eta?' · ≈ '+eta+' restantes':'');a.append(movieHeader(movie),p,bar);if(pct(task)<100||Number(task.upload_speed)>0)a.append(speed);
+const matches=movie.identity?currentRows.filter(x=>String(x.task_id)!==String(task.task_id)&&movieInfo(x.name).identity===movie.identity):[];
+if(matches.length){const note=document.createElement('p');note.className='control-note';note.textContent=matches.some(x=>movie.key&&movieInfo(x.name).key===movie.key)?'Posible duplicado: mismo título, año y calidad.':'Otra versión de la misma película.';a.append(note);}if(task.subtitle_status){const label=document.createElement('p'),sb=document.createElement('progress');const total=Number(task.subtitle_total)||0,done=Number(task.subtitle_done)||0;label.textContent='Subtítulos · '+({translating:'Traduciendo',ready:'Listo en español',error:'Requiere revisión',waiting:'Esperando servicio · reintento automático',auth_error:'Error de autenticación · reintento automático',waiting_files:'Esperando archivos',spanish:'Español original · sin traducción',no_subtitles:'Sin archivos SRT disponibles',no_supported_language:'Sin SRT en español o inglés identificado',review_language:'Revisar idioma del SRT',multiple_videos:'Revisar: varios videos',finalizing:'Verificando respaldo y retirando tarea',replaced:'Español listo · original respaldado',replacement_waiting:'Traducción lista · sustitución en espera',replacement_review:'Traducción lista · sustitución requiere revisión',queued_retry:'Reintento en cola'}[task.subtitle_status]||task.subtitle_status)+(total?' · '+done+'/'+total+' diálogos · '+Math.floor(100*done/total)+'%':'');const subETA=translationETA(task);if(subETA)label.textContent+=' · ≈ '+subETA+' restantes';a.append(label);if(total){sb.max=total;sb.value=done;sb.style.accentColor='#a99aff';sb.setAttribute('aria-label','Progreso de traducción');a.append(sb);}}if(!isMagnet(task)&&movieHeading(movie)!==task.name)a.append(movieDetails(task.name));controlsFor(task,a);list.append(a)}}
 dash.querySelector('#search').oninput=render;dash.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;dash.querySelectorAll('[data-filter]').forEach(x=>x.setAttribute('aria-selected',String(x===b)));render()});
 async function refresh(){if(!session||busy)return;busy=true;try{const [d,t]=await Promise.all([db.from('moviehub_devices').select('name,status,last_seen').eq('id','a1000000-0000-4000-8000-000000000001').maybeSingle(),db.from('moviehub_tasks').select('task_id,name,status,progress,size_bytes,updated_at,download_speed,upload_speed,subtitle_status,subtitle_done,subtitle_total').order('updated_at',{ascending:false}).limit(100)]);if(!session)return;if(d.error||t.error)throw Error((d.error||t.error).message);const fresh=d.data?.last_seen&&Date.now()-Date.parse(d.data.last_seen)<120000;deviceOnline=!!fresh&&d.data.status==='online';dash.querySelector('#device').textContent=fresh&&d.data.status==='online'?'En línea':'Sin conexión reciente del agente';dash.querySelector('#device').classList.toggle('online',!!fresh&&d.data.status==='online');rows=t.data;
 const [c,j,live]=await Promise.all([db.from('moviehub_tasks').select('task_id,name,status,progress,size_bytes,updated_at,download_speed,upload_speed,subtitle_status,subtitle_done,subtitle_total,control_fingerprint,control_state').order('updated_at',{ascending:false}).limit(100),db.from('moviehub_actions').select('id,task_id,expected_fingerprint,action,status,result,created_at').order('created_at',{ascending:false}).limit(100),db.from('moviehub_devices').select('live_task_ids,tasks_snapshot_at').eq('id','a1000000-0000-4000-8000-000000000001').maybeSingle()]);
@@ -236,8 +243,122 @@ if(controlsReady){
  actionRows=j.data||[];for(const job of actionRows)if(localPending.get(job.expected_fingerprint)===job.id)localPending.delete(job.expected_fingerprint);
  const recent=actionRows[0];dash.querySelector('#taskControlNotice').textContent=recent&&Date.now()-Date.parse(recent.created_at)<300000?actionNames[recent.action]+' · '+(recent.result||'En espera de HP'):rows.some(x=>x.control_fingerprint)?'Controles remotos activos':'Esperando la actualización del agente HP';
 }else{actionRows=[];localPending.clear();dash.querySelector('#taskControlNotice').textContent='Controles pendientes de habilitación en Supabase';}
-render();if(!dash.querySelector('#historyview').hidden)refreshHistory();dash.querySelector('#error').textContent=''}catch(e){dash.querySelector('#error').textContent='No se pudo consultar Supabase: '+e.message}finally{busy=false}}
-function show(s){session=s;login.hidden=!!s;dash.hidden=!s;if(s)refresh();else{++inspectGeneration;++queueRefreshSeq;lastSubmission=null;clearInspection();urlImport.reset();urlImport.querySelector('#urlImportStatus').textContent='';receipt.hidden=true;receiptTitle.textContent='';receiptFiles.textContent='';remoteStatus.textContent='';remote.querySelector('#remoteJobs').replaceChildren();dash.querySelector('#moviepreview').replaceChildren();dash.querySelector('#importcontext').textContent='';dash.querySelector('#movieurl').value='';picker.value='';output.replaceChildren();info.textContent='';dash.querySelector('#translation').hidden=true;historyRequest++;historyRows=[];historyTotal=0;historyPage=0;dash.querySelector('#historySearch').value='';dash.querySelector('#historyFilter').value='all';dash.querySelector('#historyList').replaceChildren();dash.querySelector('#historyCount').textContent='—';dash.querySelector('#historyStatus').textContent='';liveTaskIds=null;rows=[];actionRows=[];localPending.clear();controlsReady=false;deviceOnline=false;render();dash.querySelector('#tasks').replaceChildren();dash.querySelector('#device').textContent='Sin sesión';}}
+render();refreshDell().catch(()=>{});checkNotices().catch(()=>{});if(!dash.querySelector('#historyview').hidden)refreshHistory();dash.querySelector('#error').textContent=''}catch(e){dash.querySelector('#error').textContent='No se pudo consultar Supabase: '+e.message}finally{busy=false}}
+function show(s){session=s;login.hidden=!!s;dash.hidden=!s;if(s)refresh();else{++inspectGeneration;++queueRefreshSeq;lastSubmission=null;clearInspection();urlImport.reset();urlImport.querySelector('#urlImportStatus').textContent='';receipt.hidden=true;receiptTitle.textContent='';receiptFiles.textContent='';remoteStatus.textContent='';remote.querySelector('#remoteJobs').replaceChildren();dash.querySelector('#moviepreview').replaceChildren();dash.querySelector('#importcontext').textContent='';dash.querySelector('#movieurl').value='';picker.value='';output.replaceChildren();info.textContent='';dash.querySelector('#translation').hidden=true;historyRequest++;historyRows=[];historyTotal=0;historyPage=0;dash.querySelector('#historySearch').value='';dash.querySelector('#historyFilter').value='all';dash.querySelector('#historyList').replaceChildren();dash.querySelector('#historyCount').textContent='—';dash.querySelector('#historyStatus').textContent='';liveTaskIds=null;rows=[];actionRows=[];localPending.clear();controlsReady=false;deviceOnline=false;render();dash.querySelector('#tasks').replaceChildren();dash.querySelector('#device').textContent='Sin sesión';dash.querySelector('#dellStatus').textContent='Sin datos recientes';dash.querySelector('#dellStatus').classList.remove('online');translationRates.clear();posterCache.clear();try{sessionStorage.removeItem('moviehub_tmdb_read')}catch{}drawNotices({events:[]});}}
+function normalizedTitle(s){return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()}
+function movieInfo(raw,qualityHint){
+ const original=String(raw||'').trim(), q=original.match(/\b(4320p|2160p|1080p|720p|480p|4k|8k)\b/i), before=q?original.slice(0,q.index):original;
+ const quality=String(qualityHint||q?.[1]||'').toLowerCase().replace(/^4k$/,'2160p').replace(/^8k$/,'4320p');
+ let clean=before.replace(/\s*\[[^\]]*\]\s*/g,' ').replace(/[. _-]+$/,'').trim();
+ const matches=[...clean.matchAll(/(?:^|[\s.(\[_-])((?:19|20)\d{2})(?=$|[\s.)\]_-])/g)];
+ const y=matches.at(-1),year=y?.[1]||'';
+ let title=y?clean.slice(0,y.index).replace(/[ ._([\]-]+$/,'').trim():clean;
+ if(!title.includes(' ')&&title.includes('.'))title=title.replace(/\./g,' ');
+ title=title.replace(/_+/g,' ').trim()||original;
+ const tech=original.slice(y?before.indexOf(year)+4:0);
+ const tags=[quality,tech.match(/\b(?:WEB[ .-]?DL|WEBRip|BluRay|BDRip|BRRip|HDTV|DVDRip)\b/i)?.[0],tech.match(/\b(?:x26[45]|h[. ]?26[45]|HEVC|AV1)\b/i)?.[0],tech.match(/\b(?:10bit|8bit)\b/i)?.[0],tech.match(/(?:^|[^0-9])((?:7\.1|5\.1|2\.0))\b/)?.[1],tech.match(/\b(?:AAC|DTS|TrueHD|AC3|EAC3)(?=$|[\s.\]_-]|[257]\.\d)/i)?.[0]].filter(Boolean);
+ const identity=year?normalizedTitle(title)+'|'+year:'';
+ return {title,year,quality,tags:[...new Set(tags)],identity,key:identity&&quality?identity+'|'+quality:'',original};
+}
+const movieHeading=m=>m.title+(m.year?' ('+m.year+')':'');
+const posterCache=new Map();let posterChain=Promise.resolve();
+function stored(k,fallback){try{return JSON.parse(localStorage.getItem(k)||'null')??fallback}catch{return fallback}}
+function saveStored(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}
+function tmdbToken(){try{return sessionStorage.getItem('moviehub_tmdb_read')||''}catch{return ''}}
+function posterFor(m){
+ if(!m.identity)return Promise.resolve(null);
+ const token=tmdbToken(),key=(token?'tmdb:':'wiki:')+m.identity;
+ if(posterCache.has(key))return posterCache.get(key);
+ const job=posterChain.then(async()=>{
+  if(token){
+   const u=new URL('https://api.themoviedb.org/3/search/movie');u.search=new URLSearchParams({query:m.title,year:m.year,language:'en-US',include_adult:'false'});
+   const r=await fetch(u,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000)});
+   if(!r.ok)throw Error('TMDB HTTP '+r.status);
+   const candidates=(await r.json()).results||[];
+   const exact=candidates.filter(x=>String(x.release_date||'').slice(0,4)===m.year&&[x.title,x.original_title].some(v=>normalizedTitle(v)===normalizedTitle(m.title))&&/^\/[A-Za-z0-9._-]+\.jpg$/.test(x.poster_path||''));
+   if(exact.length===1)return {url:'https://image.tmdb.org/t/p/w342'+exact[0].poster_path,source:'TMDB',link:'https://www.themoviedb.org/movie/'+exact[0].id};
+  }
+  // Only freely licensed poster images; never use unrelated actor/still photos.
+  const u=new URL('https://en.wikipedia.org/w/api.php');
+  u.search=new URLSearchParams({action:'query',format:'json',formatversion:'2',origin:'*',redirects:'1',prop:'pageimages|extracts',exintro:'1',explaintext:'1',exchars:'400',piprop:'thumbnail|name',pithumbsize:'240',pilicense:'free',titles:[m.title+' ('+m.year+' film)',m.title+' (film)',m.title].join('|')});
+  const r=await fetch(u,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(10000)});
+  if(!r.ok)return null;const pages=(await r.json()).query?.pages||[];
+  for(const p of pages){
+   const name=String(p.title||'').replace(/\s*\((?:\d{4}\s+)?film\)$/i,'');
+   if(normalizedTitle(name)!==normalizedTitle(m.title)||!new RegExp('\\b'+m.year+'\\b').test(p.extract||'')||!/\bfilm\b/i.test(p.extract||'')||!/poster/i.test(p.pageimage||''))continue;
+   const img=new URL(p.thumbnail?.source||'https://invalid.invalid');if(img.protocol==='https:'&&img.hostname==='upload.wikimedia.org')return {url:img.href,source:'Wikimedia',link:'https://commons.wikimedia.org/wiki/File:'+encodeURIComponent(p.pageimage)};
+  }return null;
+ }).catch(()=>null);
+ posterChain=job.then(()=>new Promise(r=>setTimeout(r,150)));
+ posterCache.set(key,job);job.then(p=>{if(!p)setTimeout(()=>{if(posterCache.get(key)===job)posterCache.delete(key)},300000)});return job;
+}
+function movieHeader(m,extras=[]){
+ const header=document.createElement('div'),cover=document.createElement('div'),body=document.createElement('div'),title=document.createElement('h3'),tags=document.createElement('div');
+ header.className='movie-heading';cover.className='movie-poster';cover.textContent='▧';cover.setAttribute('aria-label','Portada no disponible');body.className='movie-heading-body';title.textContent=movieHeading(m);tags.className='movie-tags';
+ for(const value of [...m.tags,...extras].filter(Boolean)){const tag=document.createElement('span');tag.textContent=value;tags.append(tag);}
+ body.append(title,tags);header.append(cover,body);
+ if(m.identity){
+  const load=()=>posterFor(m).then(p=>{if(!p||!cover.isConnected)return;const a=document.createElement('a'),img=document.createElement('img');a.href=p.link;a.target='_blank';a.rel='noopener noreferrer';img.src=p.url;img.alt='Portada de '+movieHeading(m);img.loading='lazy';img.referrerPolicy='no-referrer';img.onerror=()=>{cover.replaceChildren();cover.textContent='▧';};a.title='Portada: '+p.source;a.append(img);cover.replaceChildren(a);});
+  if('IntersectionObserver'in window){const observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting)){observer.disconnect();load()}});observer.observe(cover);setTimeout(()=>observer.disconnect(),30000);}else setTimeout(load,0);
+ }
+ return header;
+}
+function movieDetails(raw){const d=document.createElement('details'),summary=document.createElement('summary'),p=document.createElement('p');d.className='movie-file-detail';summary.textContent='Nombre completo del archivo';p.textContent=raw;d.append(summary,p);return d}
+function durationLabel(seconds){if(!Number.isFinite(seconds)||seconds<=0)return ''; const min=Math.ceil(seconds/60);return min<60?min+' min':min<1440?Math.floor(min/60)+' h '+min%60+' min':Math.floor(min/1440)+' d '+Math.floor(min%1440/60)+' h'}
+const translationRates=new Map();
+function translationETA(task){
+ if(task.subtitle_status!=='translating'||!deviceOnline||!task.control_fingerprint)return '';
+ const id=task.control_fingerprint,done=Number(task.subtitle_done),total=Number(task.subtitle_total),stamp=Date.parse(task.updated_at),old=translationRates.get(id);
+ if(!Number.isFinite(stamp)||total<=done||done<0)return '';
+ if(!old||done<old.done||total!==old.total){translationRates.set(id,{done,total,stamp,rate:0});return ''}
+ if(done>old.done&&stamp>old.stamp){const rate=(done-old.done)/((stamp-old.stamp)/1000);translationRates.set(id,{done,total,stamp,rate:old.rate?old.rate*.65+rate*.35:rate});}
+ const sample=translationRates.get(id);
+ return sample.rate&&Date.now()-sample.stamp<120000?durationLabel((total-done)/sample.rate):'';
+}
+async function duplicateFor(snap){
+ const selected=snap.files.filter(isVideo).map(f=>movieInfo(f.name.split(/[\\/]/).pop())).filter(m=>m.key);
+ if(!selected.length)return [];
+ const found=[];
+ for(const m of selected){
+  if(shownRows().some(t=>movieInfo(t.name).key===m.key)){found.push(movieHeading(m)+' · '+m.quality+' (Descargas)');continue}
+  try{const {data,error}=await db.from('moviehub_history').select('title,quality').ilike('title','%'+m.year+'%').limit(1000);if(!error&&(data||[]).some(h=>movieInfo(h.title,h.quality).key===m.key))found.push(movieHeading(m)+' · '+m.quality+' (Historial)');}catch{}
+ }return found;
+}
+const devicePanel=document.createElement('div');devicePanel.className='device-pair';
+const hpNode=dash.querySelector('#device');const hpCard=document.createElement('div'),dellCard=document.createElement('div');
+hpCard.innerHTML='<small>HP · BitComet</small>';dellCard.innerHTML='<small>Dell · Traductor</small><p id="dellStatus">Sin datos recientes</p>';
+hpNode.before(devicePanel);hpCard.append(hpNode);devicePanel.append(hpCard,dellCard);
+async function refreshDell(){
+ try{const {data,error}=await db.from('moviehub_devices').select('translator_status,translator_checked_at').eq('id','a1000000-0000-4000-8000-000000000001').maybeSingle();if(!session)return;
+ const target=dash.querySelector('#dellStatus'),fresh=!error&&data?.translator_checked_at&&Date.now()-Date.parse(data.translator_checked_at)<180000;
+ target.textContent=fresh?({online:'En línea',offline:'Sin conexión',auth_error:'Revisar autenticación',unconfigured:'Sin configurar'}[data.translator_status]||'Sin datos recientes'):'Sin datos recientes';
+ target.classList.toggle('online',!!fresh&&data.translator_status==='online');
+ }catch{}
+}
+const notices=document.createElement('details');notices.className='movie-notices';notices.innerHTML='<summary id="noticeSummary">🔔 Actividad reciente</summary><div id="noticeList"></div><button type="button" id="noticeRead">Marcar como leídas</button> <button type="button" id="noticeEnable">Avisos del navegador</button><p id="noticeMessage" class="control-note">Los avisos del navegador requieren mantener MovieHub abierto.</p>';devicePanel.after(notices);
+const noticeKey=()=>session?.user?.id?'moviehub-notices:'+session.user.id:null;
+function drawNotices(state){const list=notices.querySelector('#noticeList');list.replaceChildren();let unread=(state.events||[]).filter(x=>!x.read).length;notices.querySelector('#noticeSummary').textContent='🔔 Actividad reciente'+(unread?' · '+unread+' nuevas':'');for(const n of (state.events||[]).slice(0,12)){const p=document.createElement('p');p.textContent=(n.read?'':'• ')+n.title+' · '+n.label+' · '+historyDate(n.date);list.append(p)}if(!state.events?.length)list.textContent='Aún no hay avisos nuevos.';}
+notices.querySelector('#noticeRead').onclick=()=>{const k=noticeKey();if(!k)return;const st=stored(k,{events:[]});st.events.forEach(e=>e.read=true);saveStored(k,st);drawNotices(st)};
+notices.querySelector('#noticeEnable').onclick=async()=>{const message=notices.querySelector('#noticeMessage');try{if(!('Notification'in window))throw Error();const permission=await Notification.requestPermission();message.textContent=permission==='granted'?'Avisos habilitados mientras MovieHub esté abierto.':'Permiso no concedido.';}catch{message.textContent='En este navegador se mostrarán avisos dentro de MovieHub.';}};
+async function checkNotices(){
+ const k=noticeKey();if(!k)return;const state=stored(k,{since:new Date().toISOString(),events:[],seen:[]});if(!state.since)state.since=new Date().toISOString();saveStored(k,state);
+ try{const {data,error}=await db.from('moviehub_history').select('history_id,title,completed_at,processed_at,subtitle_status,updated_at').order('updated_at',{ascending:false}).limit(60);if(error||noticeKey()!==k)return;
+ const latest=stored(k,state),seen=new Set(latest.seen||[]);latest.events=latest.events||[];
+ for(const r of data||[]){const events=[['download',r.completed_at,'Descarga completada'],['subtitles',['spanish','replaced'].includes(r.subtitle_status)?r.processed_at:null,'Subtítulos listos en español']];
+ for(const [type,date,label] of events){const id=r.history_id+':'+type;if(!date||!Number.isFinite(Date.parse(date))||Date.parse(date)<Date.parse(latest.since)||seen.has(id))continue;seen.add(id);const item={id,title:movieHeading(movieInfo(r.title)),label,date,read:false};latest.events.push(item);try{if('Notification'in window&&Notification.permission==='granted')new Notification('MovieHub · '+label,{body:item.title,tag:id});}catch{}}
+ }
+ latest.events.sort((a,b)=>Date.parse(b.date)-Date.parse(a.date));latest.events=latest.events.slice(0,80);latest.seen=[...seen].slice(-1000);saveStored(k,latest);drawNotices(latest);
+ }catch{}
+}
+function setupPosterSettings(){
+ const box=document.createElement('details');box.className='movie-notices';box.innerHTML='<summary>Portadas · TMDB (opcional)</summary><p>Introduce tu token de lectura de TMDB para obtener portadas del catálogo. Se conserva solo durante esta sesión del navegador. Sin token se intentan imágenes libres disponibles en Wikimedia.</p><label>Token de lectura<input type="password" autocomplete="off" id="tmdbRead"></label><button type="button" id="tmdbSave">Guardar token</button> <button type="button" id="tmdbClear">Quitar token</button><p id="tmdbNote"></p><small>Este producto usa la API de TMDB, pero no está avalado ni certificado por TMDB.</small>';
+ dash.querySelector('#historyList').before(box);
+ box.querySelector('#tmdbSave').onclick=()=>{try{const v=box.querySelector('#tmdbRead').value.trim();if(!v)return;sessionStorage.setItem('moviehub_tmdb_read',v);box.querySelector('#tmdbRead').value='';posterCache.clear();box.querySelector('#tmdbNote').textContent='Token guardado para esta sesión.';renderHistory();render()}catch{box.querySelector('#tmdbNote').textContent='No se pudo guardar el token.'}};
+ box.querySelector('#tmdbClear').onclick=()=>{try{sessionStorage.removeItem('moviehub_tmdb_read')}catch{}posterCache.clear();box.querySelector('#tmdbNote').textContent='Token eliminado.';renderHistory();render()};
+}
+setupPosterSettings();
+
 login.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,button=f.querySelector('button'),msg=login.querySelector('#message');button.disabled=true;msg.textContent='Conectando…';try{const {error}=await db.auth.signInWithPassword({email:f.querySelector('[type=email]').value,password:f.querySelector('[type=password]').value});if(error)throw error;f.querySelector('[type=password]').value='';msg.textContent=''}catch(e){msg.textContent=e.message}finally{button.disabled=false}};
 dash.querySelector('#refresh').onclick=refresh;dash.querySelector('#logout').onclick=async()=>{await db.auth.signOut()};db.auth.onAuthStateChange((event,s)=>setTimeout(()=>show(s),0));setInterval(refresh,15000);
 </script></body></html>
+
