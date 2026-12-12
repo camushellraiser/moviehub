@@ -13,6 +13,13 @@ class SubtitleWorker:
         self.pool=ThreadPoolExecutor(max_workers=1)
         self.future=None
         self.seen=set()
+        self.progress={}
+    def report(self,task,status,done=0,total=0):
+        self.progress[task]=dict(subtitle_status=status,subtitle_done=done,subtitle_total=total)
+    def snapshot(self,rows):
+        for row in rows:
+            row.update(self.progress.get(str(row['task_id']),{}))
+        return rows
     def tick(self,rows):
         if self.future and not self.future.done(): return
         if self.future:
@@ -24,8 +31,13 @@ class SubtitleWorker:
             task=str(row['task_id'])
             if task in self.seen: continue
             self.seen.add(task)
-            self.future=self.pool.submit(self.run,task)
+            self.future=self.pool.submit(self.safe_run,task)
             break
+    def safe_run(self,task):
+        try: self.run(task)
+        except Exception:
+            self.report(task,'error')
+            logging.exception('Subtitle task failed')
     def run(self,task):
         with requests.Session() as local:
             local.trust_env=False
@@ -34,15 +46,18 @@ class SubtitleWorker:
             files=completed_files(local,self.password,task,details['folder'])
             videos=[p for p in files if p.suffix.lower() in ('.mp4','.mkv','.avi')]
             subs=[p for p in files if p.suffix.lower()=='.srt']
-            if len(videos)!=1 or len(subs)!=1: return
+            if len(videos)!=1 or len(subs)!=1:
+                self.report(task,'Sin subtítulo único'); return
             video,source=videos[0],subs[0]
             if video.parent!=source.parent: return
-            if video.with_suffix('.es-MX.srt').exists(): return
+            if video.with_suffix('.es-MX.srt').exists():
+                self.report(task,'ready'); return
             blocks=parse(source.read_text(encoding='utf-8-sig'))
             from langdetect import detect, DetectorFactory
             DetectorFactory.seed=0
             sample=' '.join(b[2] for b in blocks[:100])
             if len(sample)<200: return
             language=detect(sample)
-            if language!='en': return
-            process(video,source,Path.home()/'.moviehub'/'subtitles',False)
+            if language!='en':
+                self.report(task,'ready' if language=='es' else 'Idioma no compatible'); return
+            process(video,source,Path.home()/'.moviehub'/'subtitles',False,lambda status,done,total:self.report(task,status,done,total))
