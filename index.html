@@ -210,6 +210,12 @@ function displayName(t){
 const actionNames={pause:'Pausar',resume:'Reanudar',remove:'Eliminar tarea',retry:'Reintentar traducción'};
 const latestAction=t=>actionRows.find(j=>j.task_id===String(t.task_id)&&j.expected_fingerprint===t.control_fingerprint);
 const freshTask=t=>!!(deviceOnline&&t.control_fingerprint&&Date.now()-Date.parse(t.updated_at)<90000);
+function actionDisplay(job,task){
+ if(job?.status==='review'&&job.action==='resume'&&job.result==='No se confirmó el estado solicitado; consulta BitComet'&&task&&freshTask(task)&&task.control_fingerprint===job.expected_fingerprint&&String(task.task_id)===String(job.task_id)&&Date.parse(task.updated_at)>=Date.parse(job.created_at)&&(task.control_state==='running'||pct(task)>=100)){
+  return {...job,status:'done',result:pct(task)>=100?'Estado actual verificado: descarga completada':'Estado actual verificado: tarea en ejecución'};
+ }
+ return job;
+}
 function shownRows(){return rows.filter(t=>(liveTaskIds===null||liveTaskIds.has(String(t.task_id)))&&!(latestAction(t)?.action==='remove'&&latestAction(t)?.status==='done'))}
 function movieKey(t){if(isMagnet(t))return '';return String(t.name||'').split(/\s*\[?(?:2160p|1080p|720p|480p|4K|8K)\b/i)[0].replace(/[. _-]+/g,' ').replace(/\[+$/,'').trim().toLowerCase()}
 function controlsFor(task,article){
@@ -224,7 +230,7 @@ function controlsFor(task,article){
   add('remove',lockedStates.has(task.subtitle_status));
   article.append(box);
   const note=document.createElement('p');note.className='control-note';note.setAttribute('role','status');
-  if(current){note.dataset.status=current.status;note.textContent=actionNames[current.action]+' · '+({pending:'En cola',processing:'Procesando',done:'Confirmado',review:'Requiere revisión'}[current.status]||current.status)+(current.result?' · '+current.result:'');}
+  if(current){const display=actionDisplay(current,task);note.dataset.status=display.status;note.textContent=actionNames[current.action]+' · '+({pending:'En cola',processing:'Procesando',done:'Confirmado',review:'Requiere revisión'}[display.status]||display.status)+(display.result?' · '+display.result:'');}
   else if(pending)note.textContent='Enviando solicitud…';
   else if(!freshTask(task))note.textContent='Esperando confirmación reciente de HP.';
   else if(lockedStates.has(task.subtitle_status))note.textContent='Eliminación protegida mientras se procesan los subtítulos.';
@@ -258,7 +264,7 @@ controlsReady=!c.error&&!j.error;
 if(controlsReady){
  rows=c.data;
  actionRows=j.data||[];for(const job of actionRows)if(localPending.get(job.expected_fingerprint)===job.id)localPending.delete(job.expected_fingerprint);
- const recent=actionRows[0];dash.querySelector('#taskControlNotice').textContent=recent&&Date.now()-Date.parse(recent.created_at)<300000?actionNames[recent.action]+' · '+(recent.result||'En espera de HP'):rows.some(x=>x.control_fingerprint)?'Controles remotos activos':'Esperando la actualización del agente HP';
+ const latest=actionRows[0],recent=latest&&actionDisplay(latest,rows.find(t=>String(t.task_id)===String(latest.task_id)&&t.control_fingerprint===latest.expected_fingerprint));dash.querySelector('#taskControlNotice').textContent=recent&&Date.now()-Date.parse(recent.created_at)<300000?actionNames[recent.action]+' · '+(recent.result||'En espera de HP'):rows.some(x=>x.control_fingerprint)?'Controles remotos activos':'Esperando la actualización del agente HP';
 }else{actionRows=[];localPending.clear();dash.querySelector('#taskControlNotice').textContent='Controles pendientes de habilitación en Supabase';}
 render();refreshDell().catch(()=>{});checkNotices().catch(()=>{});if(!dash.querySelector('#historyview').hidden)refreshHistory();dash.querySelector('#error').textContent=''}catch(e){dash.querySelector('#error').textContent='No se pudo consultar Supabase: '+e.message}finally{busy=false}}
 function show(s){session=s;login.hidden=!!s;dash.hidden=!s;if(s)refresh();else{++inspectGeneration;++queueRefreshSeq;lastSubmission=null;clearInspection();urlImport.reset();urlImport.querySelector('#urlImportStatus').textContent='';receipt.hidden=true;receiptTitle.textContent='';receiptFiles.textContent='';remoteStatus.textContent='';remote.querySelector('#remoteJobs').replaceChildren();dash.querySelector('#moviepreview').replaceChildren();dash.querySelector('#importcontext').textContent='';dash.querySelector('#movieurl').value='';picker.value='';output.replaceChildren();info.textContent='';dash.querySelector('#translation').hidden=true;historyRequest++;historyRows=[];historyTotal=0;historyPage=0;dash.querySelector('#historySearch').value='';dash.querySelector('#historyFilter').value='all';dash.querySelector('#historyList').replaceChildren();dash.querySelector('#historyCount').textContent='—';dash.querySelector('#historyStatus').textContent='';liveTaskIds=null;rows=[];actionRows=[];localPending.clear();controlsReady=false;deviceOnline=false;render();dash.querySelector('#tasks').replaceChildren();dash.querySelector('#device').textContent='Sin sesión';dash.querySelector('#dellStatus').textContent='Sin datos recientes';dash.querySelector('#dellStatus').classList.remove('online');translationRates.clear();posterCache.clear();try{sessionStorage.removeItem('moviehub_tmdb_read')}catch{}drawNotices({events:[]});}}
