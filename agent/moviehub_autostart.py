@@ -96,17 +96,31 @@ def add_verified(local,password,*args,**kwargs):
     try:
         if not task.isdigit() or task in before:raise ValueError('Tarea duplicada o ID no verificable; no se reanudó')
         expected=None
-        for attempt in range(4):
+        for attempt in range(12):
             row=task_inventory(local,password).get(task)
             if row and row['infohash'].lower()==infohash:
                 expected=row;break
-            time.sleep(.5)
+            time.sleep(1)
         if not expected or expected['type']!='BT' or not expected['created_time'].isdigit() or expected['state']!='stopped':
             raise ValueError('No se confirmó una tarea nueva detenida')
         if any(row.get('infohash','').lower()==infohash for row in before.values()):
             raise ValueError('Ya existía una tarea para estos metadatos')
-        if Counter(selected_files(local,password,task))!=wanted:
-            raise ValueError('La selección de archivos no coincide')
+        # The file-selection table can lag task creation. Wait only for the
+        # original verified identity while it remains stopped.
+        identity=lambda x:(x.get('type'),x.get('infohash','').lower(),x.get('created_time'))
+        selection_ok=False
+        for attempt in range(10):
+            current=task_inventory(local,password).get(task)
+            if not current or identity(current)!=identity(expected) or current['state']!='stopped':
+                raise ValueError('La tarea cambió antes del inicio')
+            try:
+                selection_ok=Counter(selected_files(local,password,task))==wanted
+            except ValueError:
+                selection_ok=False
+            if selection_ok:break
+            time.sleep(1)
+        if not selection_ok:
+            raise ValueError('No se confirmó la selección de archivos; tarea detenida')
         fresh=task_inventory(local,password).get(task)
         identity=lambda x:(x.get('type'),x.get('infohash','').lower(),x.get('created_time'))
         if not fresh or identity(fresh)!=identity(expected) or fresh['state']!='stopped':
@@ -117,11 +131,11 @@ def add_verified(local,password,*args,**kwargs):
             r=local.get(BASE+'/panel/task_action',params={'id':task,'action':'start'},auth=('moviehub',password),timeout=15,allow_redirects=False)
             r.raise_for_status()
             if r.status_code not in (302,303):raise ValueError('BitComet no confirmó el comando de inicio')
-            for attempt in range(4):
+            for attempt in range(15):
                 now=task_inventory(local,password).get(task)
                 if now and identity(now)==identity(expected) and (now['state']=='running' or now['progress_permillage']=='1000'):
                     status='done';result='BitComet ID: '+task+' · Inicio automático confirmado';break
-                time.sleep(.5)
+                time.sleep(1)
             if status!='done':raise ValueError('No se confirmó el inicio; consulta Descargas')
     except Exception as exc:
         result='BitComet ID: '+task+' · '+(str(exc)[:150] if isinstance(exc,ValueError) else 'No se confirmó el inicio; consulta Descargas')
