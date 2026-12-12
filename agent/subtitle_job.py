@@ -16,17 +16,32 @@ def atomic(path, data):
     finally:
         tmp.unlink(missing_ok=True)
 
-def process(video, source, state, retire=False, report=lambda status,done,total:None):
+def decode_srt(data):
+    # Common subtitle encodings; preserve cue numbering and timestamp strings.
+    if data.startswith((b'\xff\xfe',b'\xfe\xff')):
+        text=data.decode('utf-16')
+    else:
+        try: text=data.decode('utf-8-sig')
+        except UnicodeDecodeError: text=data.decode('cp1252')
+    return parse(text.replace('\r\n','\n').replace('\r','\n'))
+
+def process(video, source, state, retire=False, report=lambda status,done,total:None, *, allowed_root=None):
     video,source=video.resolve(strict=True),source.resolve(strict=True)
-    if video.suffix.lower() not in ('.mkv','.mp4','.avi') or source.suffix.lower()!='.srt' or video.parent!=source.parent:
-        raise ValueError('Select a video and its SRT in the same completed folder')
+    if allowed_root is None:
+        safe=video.parent==source.parent
+    else:
+        root=Path(allowed_root).resolve(strict=True)
+        safe=root.is_dir() and video.is_relative_to(root) and source.is_relative_to(root)
+    if video.suffix.lower() not in ('.mkv','.mp4','.avi') or source.suffix.lower()!='.srt' or not safe:
+        raise ValueError('Select a video and its SRT within the completed media folder')
     target=video.with_suffix('.es-MX.srt')
-    original=parse(source.read_text(encoding='utf-8-sig'))
+    source_data=source.read_bytes()
+    original=decode_srt(source_data)
     if target==source:
         report('ready',len(original),len(original))
         return
     if target.exists():
-        existing=parse(target.read_text(encoding='utf-8-sig'))
+        existing=decode_srt(target.read_bytes())
         if [b[:2] for b in existing]!=[b[:2] for b in original]:
             raise ValueError('Existing Spanish subtitle has different timing; retained for review')
         from langdetect import detect
@@ -34,7 +49,7 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
             raise ValueError('Existing subtitle is not confirmed Spanish; retained for review')
         report('ready',len(original),len(original))
         return
-    digest=hashlib.sha256(source.read_bytes()).hexdigest()
+    digest=hashlib.sha256(source_data).hexdigest()
     state.mkdir(parents=True,exist_ok=True)
     key=hashlib.sha256(str(source).encode()).hexdigest()
     checkpoint=state/(key+'.json')
