@@ -12,10 +12,10 @@ $python = (Get-Command python.exe -ErrorAction Stop).Source
 $files = @{
     'moviehub_autostart.py' = 'a4c3bd96ec66d8a8c03b53fea09d78acf3df73285ac802a058584a1097218190'
     'moviehub_synology.py' = '85fab8f8735f4390db1bba8425545d99dc86e092b693cffaf48c3198e4030ee7'
-    'task_controls.py' = 'b87e8540d19329fc5c6e195fde576b8b35b4f1910dca076df064ac0e145069d1'
+    'task_controls.py' = '3c4e8a247fd9fe4f72a627a2caf9fba2920db96d116dcf7b45bdcd21efbb68c8'
     'patch_autostart.py' = '77b74a4e599b6241ab7564c27d6b223335515fdefb6d920c50e03738c72353b2'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/7d1594f48878995a1d8f713d17b9d876e6e791d7/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/4604a82d91775cf348b3de6274b4c957b4df5557/agent/'
 $stage = Join-Path $env:TEMP ('MovieHubAutostart-' + [guid]::NewGuid())
 $backup = Join-Path $root ('backup-autostart-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 $install = @('moviehub_autostart.py','moviehub_synology.py','task_controls.py',$agentName)
@@ -79,7 +79,7 @@ try {
         New-Item -ItemType Directory -Path $configDir -Force | Out-Null
         @{ nas_root = $NasRoot } | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding UTF8
     }
-    Write-Host 'MovieHub: inicio automatico instalado. Solo afecta nuevas solicitudes.' -ForegroundColor Green
+    Write-Host 'MovieHub: inicio automatico y archivado de tareas completadas instalados. Los archivos se conservan.' -ForegroundColor Green
     if (Test-Path $config) { Write-Host 'Monitor Synology configurado. Ejecuta synology.sql en Supabase si aun no lo hiciste.' -ForegroundColor Green }
     else { Write-Warning 'Monitor Synology instalado; falta configurar la ruta del NAS.' }
     Write-Host "Copia de seguridad: $backup"
