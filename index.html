@@ -152,9 +152,15 @@ remoteSend.onclick=async()=>{
 let syncRows=new Map(),syncReady=false,syncOrphans=[];
 const syncFields='history_id,task_id,sync_status,files_total,files_verified,bytes_total,bytes_verified,checked_at';
 function appendSynology(card,key){
- const item=syncRows.get(key);if(!item)return;
+ const item=syncRows.get(key);
  const section=document.createElement('div');section.className='nas-stage';
  const heading=document.createElement('p');heading.className='nas-heading';
+ if(!item){
+  heading.textContent='Synology · '+(!syncReady?'Sin datos del monitor':'Pendiente de verificación');
+  heading.dataset.state='nas_unavailable';section.append(heading);
+  const meta=document.createElement('small');meta.textContent=!syncReady?'No se pudo consultar el estado del NAS. Comprueba la actualización SQL y el monitor de HP.':key?'HP todavía no ha registrado los archivos para verificar su llegada al NAS.':'Esperando la identificación de la tarea por HP.';
+  section.append(meta);card.append(section);return;
+ }
  const total=Number(item.files_total)||0,confirmed=Number(item.files_verified)||0;
  const labels={waiting:'Esperando archivos en el NAS',waiting_subtitles:'Esperando subtítulos definitivos',partial:'Archivos recibidos parcialmente',verified:'Archivos confirmados en el NAS',nas_unavailable:'NAS no disponible'};
  heading.textContent='Synology · '+(labels[item.sync_status]||'Estado no disponible');
