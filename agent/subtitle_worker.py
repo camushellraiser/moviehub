@@ -1,12 +1,14 @@
 """Background subtitle worker for completed, explicitly authorized MovieHub tasks."""
+import hashlib
+import json
 import logging
 import re
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from bitcomet_details import completed_details, completed_files
-from subtitle_job import process, decode_srt
+from bitcomet_details import ROOT, completed_details, completed_files, retire_only
+from subtitle_job import process, decode_srt, prepare_replacement, finish_replacement
 import requests
 
 def name_hint(path):
@@ -66,6 +68,8 @@ class SubtitleWorker:
         self.seen=set()
         self.retry_at={}
         self.progress={}
+        self.state=Path.home()/'.moviehub'/'subtitles'
+        self.journal_retry={}
     def report(self,task,status,done=0,total=0):
         self.progress[task]=dict(subtitle_status=status,subtitle_done=done,subtitle_total=total)
     def snapshot(self,rows):
@@ -78,6 +82,11 @@ class SubtitleWorker:
             try: self.future.result()
             except Exception: logging.exception('Subtitle worker failed')
             self.future=None
+        # A pending replacement is recoverable even after the task is removed.
+        for journal in sorted((self.state/'retire').glob('*/pending.json')):
+            if time.monotonic()<self.journal_retry.get(journal,0): continue
+            self.future=self.pool.submit(self.safe_finalize,journal)
+            return
         for row in rows:
             if float(row.get('progress',0))!=100: continue
             task=str(row['task_id'])
@@ -102,6 +111,27 @@ class SubtitleWorker:
             previous=self.progress.get(task,{})
             self.report(task,'error',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
             logging.exception('Subtitle task failed')
+    def safe_finalize(self,journal):
+        task=None
+        total=0
+        try:
+            data=json.loads(journal.read_text(encoding='utf-8'))
+            task=data['task']
+            total=data['total']
+            self.report(task,'finalizing',total,total)
+            with requests.Session() as local:
+                local.trust_env=False
+                finish_replacement(journal,ROOT,lambda task,infohash,folder,allow_remove:
+                                   retire_only(local,self.password,task,infohash,folder,allow_remove))
+            self.report(task,'replaced',total,total)
+            self.journal_retry.pop(journal,None)
+            self.seen.add(task)
+            logging.info('Subtitle replacement complete; original backed up and task retired')
+        except Exception:
+            if task: self.report(task,'replacement_waiting',total,total)
+            self.journal_retry[journal]=time.monotonic()+300
+            if task: self.seen.add(task)
+            logging.exception('Subtitle replacement paused safely; will retry')
     def run(self,task):
         with requests.Session() as local:
             local.trust_env=False
@@ -132,6 +162,22 @@ class SubtitleWorker:
             if language=='es':
                 self.report(task,'spanish',count,count)
                 return
-            process(video,source,Path.home()/'.moviehub'/'subtitles',False,
+            # Keep new translated SRTs outside the synchronized media folder
+            # until the original can be atomically replaced.
+            target=video.with_suffix('.es-MX.srt')
+            other_srt=any(p.is_file() and p.suffix.lower()=='.srt' and p.resolve() not in (source,target)
+                          for p in details['folder'].rglob('*'))
+            staged=None
+            if not target.exists() and not other_srt:
+                key=hashlib.sha256((str(source)+':'+hashlib.sha256(source.read_bytes()).hexdigest()).encode()).hexdigest()
+                staged=self.state/'staged'/(key+'.srt')
+            process(video,source,self.state,False,
                     lambda status,done,total:self.report(task,status,done,total),
-                    allowed_root=details['folder'])
+                    allowed_root=details['folder'],output_path=staged)
+            try:
+                journal=prepare_replacement(video,source,details['folder'],ROOT,self.state,task,details['infohash'],subtitle_language,staged=staged)
+            except Exception:
+                self.report(task,'replacement_review',count,count)
+                logging.exception('Translation retained; replacement requires review')
+                return
+            self.safe_finalize(journal)
