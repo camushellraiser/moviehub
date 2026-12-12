@@ -9,7 +9,7 @@ def atomic(path, data):
     tmp.write_text(data,encoding='utf-8')
     os.replace(tmp,path)
 
-def process(video, source, state, retire=False):
+def process(video, source, state, retire=False, report=lambda status,done,total:None):
     video,source=video.resolve(strict=True),source.resolve(strict=True)
     if video.suffix.lower() not in ('.mkv','.mp4','.avi') or source.suffix.lower()!='.srt' or video.parent!=source.parent:
         raise ValueError('Select a video and its SRT in the same completed folder')
@@ -24,9 +24,11 @@ def process(video, source, state, retire=False):
     saved=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.exists() else {}
     done=saved.get('translated',[]) if saved.get('digest')==digest else []
     if len(done)>len(original) or any(not isinstance(t,str) or not t.strip() for t in done): raise ValueError('Invalid checkpoint')
+    report('translating',len(done),len(original))
     for i in range(len(done),len(original),12):
         done.extend(translate([b[2] for b in original[i:i+12]]))
         atomic(checkpoint,json.dumps(dict(digest=digest,translated=done),ensure_ascii=False))
+        report('translating',len(done),len(original))
         print(f'Traduciendo: {len(done)}/{len(original)}',flush=True)
     output='\n\n'.join('\n'.join((b[0],b[1],t)) for b,t in zip(original,done))+'\n'
     if [b[:2] for b in parse(output)]!=[b[:2] for b in original] or hashlib.sha256(source.read_bytes()).hexdigest()!=digest:
@@ -40,6 +42,7 @@ def process(video, source, state, retire=False):
         if hashlib.sha256(backup.read_bytes()).hexdigest()!=digest: raise ValueError('Backup validation failed')
         source.unlink()
         print('Original archivado fuera de la biblioteca:',backup)
+    report('ready',len(original),len(original))
     checkpoint.unlink(missing_ok=True)
 
 if __name__=='__main__':
