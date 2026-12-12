@@ -85,6 +85,57 @@ def execute(local,password,worker,device,job):
         raise ValueError('No se confirmó el estado solicitado; consulta BitComet')
     return 'Tarea pausada' if action=='pause' else 'Tarea reanudada'
 
+# Retire only completed, classified tasks after durable history upload.
+# Snapshot local media before deletion so NAS tracking survives task retirement.
+ARCHIVE_STATES={'spanish','no_subtitles','no_supported_language'}
+def archive_completed(local,password,worker,device):
+    import json
+    import sqlite3
+    from bitcomet_details import completed_details,completed_files
+    from moviehub_synology import media_manifest,save_manifest
+    from subtitle_worker import select_subtitle
+    history_file=worker.state.parent/'history'/'history.sqlite3'
+    if not history_file.is_file(): return False
+    inventory=task_inventory(local,password)
+    for task,item in inventory.items():
+        if item.get('progress_permillage')!='1000': continue
+        status=worker.progress.get(task,{}).get('subtitle_status')
+        if status not in ARCHIVE_STATES or worker.busy_for(task) or worker.journals_for(task): continue
+        ident=fingerprint(device,task,item)
+        if not ident: continue
+        try:
+            with sqlite3.connect(history_file,timeout=5) as conn:
+                record=conn.execute('select payload,dirty from records where id=? and task_id=?',(ident,task)).fetchone()
+            if not record or record[1] or json.loads(record[0]).get('subtitle_status')!=status: continue
+            details=completed_details(local,password,task)
+            if not details: continue
+            files=completed_files(local,password,task,details['folder'])
+            videos=[p for p in files if p.suffix.lower() in ('.mp4','.mkv','.avi')]
+            subs=[p for p in files if p.suffix.lower()=='.srt']
+            if len(videos)!=1: continue
+            if status=='no_subtitles':
+                if subs: continue
+            else:
+                if not subs: continue
+                selected,result=select_subtitle(videos[0],subs)
+                if status=='spanish' and (not selected or selected[1]!='es'): continue
+                if status=='no_supported_language' and (selected or result!='no_supported_language'): continue
+            items=media_manifest(files)
+            with sqlite3.connect(worker.state.parent/'synology.sqlite3',timeout=5) as conn:
+                conn.execute('create table if not exists media(id text primary key, task_id text, payload text, subtitle_status text, checked_at text, verified integer default 0)')
+                save_manifest(conn,ident,task,items,status)
+            fresh=task_inventory(local,password).get(task)
+            if fresh!=item or worker.busy_for(task) or worker.journals_for(task) or worker.progress.get(task,{}).get('subtitle_status')!=status: continue
+            response=local.get(BASE+'/panel/task_delete',params={'id':task,'action':'delete_task'},auth=('moviehub',password),timeout=15,allow_redirects=False)
+            response.raise_for_status()
+            if response.status_code not in (302,303) or task in task_inventory(local,password):
+                raise ValueError('Task-only removal not confirmed')
+            logging.info('Completed task archived; all downloaded files retained')
+            return True
+        except Exception as exc:
+            logging.warning('Completed task retained or awaiting confirmation: %s',type(exc).__name__)
+    return False
+
 def process_controls(session,local,token,url,key,owner,device,password,worker,rows,parse_tasks):
     """Feature is optional until its SQL migration exists; never break the monitor."""
     # Probe the configured translator independently of the BitComet status.
@@ -140,6 +191,11 @@ def process_controls(session,local,token,url,key,owner,device,password,worker,ro
                 listing.raise_for_status()
                 if listing.status_code==200: rows=parse_tasks(listing.text)
                 inventory=task_inventory(local,password)
+        if not jobs and archive_completed(local,password,worker,device):
+            listing=local.get(BASE+'/panel/task_list',auth=('moviehub',password),timeout=10,allow_redirects=False)
+            listing.raise_for_status()
+            if listing.status_code==200: rows=parse_tasks(listing.text)
+            inventory=task_inventory(local,password)
         for row in rows:
             item=inventory.get(str(row['task_id']),{})
             row['control_fingerprint']=fingerprint(device,str(row['task_id']),item)
