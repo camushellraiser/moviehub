@@ -30,9 +30,15 @@ def fingerprint(device,task,row):
                 match=re.fullmatch(r'urn:btmh:1220([a-fA-F0-9]{64})',xt,re.I)
                 if match and valid(match.group(1),64): h2=match.group(1); break
         except ValueError: pass
-    if not h and not h2: return None
-    # Preserve existing v1 keys; v2 uses its SHA-256 identity.
-    ident=h.lower() if h else 'v2:'+h2.lower()
+    if not h and not h2:
+        # A pending magnet may expose only a truncated name. Bind the command
+        # to the EXACT authenticated local name, ID and creation timestamp.
+        if not re.match(r'^magnet:\?xt=urn:(?:btmh:1220|btih:)[a-fA-F0-9]{16,}',name,re.I):
+            return None
+        ident='pending:'+hashlib.sha256(name.encode()).hexdigest()
+    else:
+        # Preserve existing v1 keys; v2 uses its SHA-256 identity.
+        ident=h.lower() if h else 'v2:'+h2.lower()
     return hashlib.sha256(f'{device}|{task}|{ident}|{created}'.encode()).hexdigest()
 
 def execute(local,password,worker,device,job):
@@ -81,6 +87,12 @@ def execute(local,password,worker,device,job):
 
 def process_controls(session,local,token,url,key,owner,device,password,worker,rows,parse_tasks):
     """Feature is optional until its SQL migration exists; never break the monitor."""
+    # Record completed tasks before a remote control or subtitle worker can retire them.
+    try:
+        from moviehub_history import sync_history
+        sync_history(session,local,token,url,key,owner,device,password,worker,rows,fingerprint)
+    except Exception as exc:
+        logging.warning('MovieHub history sync unavailable: %s',type(exc).__name__)
     endpoint=url+'/rest/v1/moviehub_actions'
     headers={'apikey':key,'Authorization':'Bearer '+token,'Prefer':'return=representation'}
     scope={'owner_id':'eq.'+owner,'device_id':'eq.'+device}
