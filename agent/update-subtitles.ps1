@@ -4,11 +4,12 @@ $agent = Join-Path $root 'moviehub_agent_v14.py'
 $python = (Get-Command python.exe -ErrorAction Stop).Source
 if (!(Test-Path $agent)) { throw "MovieHub v1.4 not found: $agent" }
 $files = @{
+    'bitcomet_details.py' = '57a69b08b55a9503c364de6ab76b363bd89a5e5cd0310f39f6bbaa960501c1e4'
     'subtitle_translate.py' = 'e8fdedf77c35a118da601a28ae7c757308a9917b9dfc171daa1ca15ae9a311ad'
-    'subtitle_job.py' = 'c9efc5ce5c67cfd58b773e73df6b7ac788e189221de2a496aa6eb6b579302d72'
-    'subtitle_worker.py' = '16b54cafb1cd3a235c3aa7a530256d9b867723930d2dc2ec921f464b94035f5e'
+    'subtitle_job.py' = '85d6fef5cc141cdd7215f72a5a510f3a76ece6cd4e1397c2b6db86c8f49fa232'
+    'subtitle_worker.py' = 'a9266d67ce9b31c26bfb8447810ad1b468f95749eb9e5fc1c587fb5334203a7b'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/e7a53e3f3ac9b6c4798e8e19602600142896c13f/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/e82c382435ba43287966d62ebc5820abf302f820/agent/'
 $staging = Join-Path $env:TEMP ('MovieHubUpdate-' + [guid]::NewGuid().ToString())
 $backup = Join-Path $root ('backup-subtitles-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $staging | Out-Null
