@@ -8,7 +8,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from bitcomet_details import ROOT, completed_details, completed_files, retire_only
-from subtitle_job import process, decode_srt, prepare_replacement, finish_replacement
+from subtitle_job import process, decode_srt, prepare_replacement, finish_replacement, atomic
 import requests
 
 def name_hint(path):
@@ -91,6 +91,9 @@ class SubtitleWorker:
             except Exception: self.active_task=None
             self.future=self.pool.submit(self.safe_finalize,journal)
             return
+        # Prefer interrupted translations before newly completed tasks.
+        # Markers contain only the local task ID and its verified infohash.
+        rows=sorted(rows,key=lambda row:not self.resume_marker(str(row['task_id'])).is_file())
         for row in rows:
             if float(row.get('progress',0))!=100: continue
             task=str(row['task_id'])
@@ -99,6 +102,16 @@ class SubtitleWorker:
             self.active_task=task
             self.future=self.pool.submit(self.safe_run,task)
             break
+    def resume_marker(self,task):
+        task=str(task)
+        if not task.isdigit(): raise ValueError('Invalid task ID')
+        return self.state/'resume'/(task+'.json')
+    def clear_resume(self,task):
+        self.resume_marker(task).unlink(missing_ok=True)
+    def mark_resume(self,task,infohash):
+        path=self.resume_marker(task)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        atomic(path,json.dumps({'task':str(task),'infohash':str(infohash).lower()}))
     def busy_for(self,task):
         return self.active_task==str(task) and self.future is not None and not self.future.done()
     def journals_for(self,task):
@@ -151,6 +164,7 @@ class SubtitleWorker:
                 finish_replacement(journal,ROOT,lambda task,infohash,folder,allow_remove:
                                    retire_only(local,self.password,task,infohash,folder,allow_remove))
             self.report(task,'replaced',total,total)
+            self.clear_resume(task)
             self.journal_retry.pop(journal,None)
             self.seen.add(task)
             logging.info('Subtitle replacement complete; original backed up and task retired')
@@ -168,6 +182,12 @@ class SubtitleWorker:
                 self.retry_at[task]=time.monotonic()+60
                 self.seen.discard(task)
                 return
+            marker=self.resume_marker(task)
+            if marker.exists():
+                try:
+                    previous=json.loads(marker.read_text(encoding='utf-8'))
+                    if previous.get('infohash')!=str(details['infohash']).lower(): self.clear_resume(task)
+                except (OSError,ValueError): self.clear_resume(task)
             files=completed_files(local,self.password,task,details['folder'])
             videos=[p for p in files if p.suffix.lower() in ('.mp4','.mkv','.avi')]
             subs=[p for p in files if p.suffix.lower()=='.srt']
@@ -179,15 +199,18 @@ class SubtitleWorker:
                 return
             if not subs:
                 self.report(task,'no_subtitles')
+                self.clear_resume(task)
                 return
             video=videos[0]
             selected,status=select_subtitle(video,subs)
             if not selected:
                 self.report(task,status)
+                self.clear_resume(task)
                 return
             source,language,count=selected
             if language=='es':
                 self.report(task,'spanish',count,count)
+                self.clear_resume(task)
                 return
             # Keep new translated SRTs outside the synchronized media folder
             # until the original can be atomically replaced.
@@ -198,6 +221,7 @@ class SubtitleWorker:
             if not target.exists() and not other_srt:
                 key=hashlib.sha256((str(source)+':'+hashlib.sha256(source.read_bytes()).hexdigest()).encode()).hexdigest()
                 staged=self.state/'staged'/(key+'.srt')
+            self.mark_resume(task,details['infohash'])
             process(video,source,self.state,False,
                     lambda status,done,total:self.report(task,status,done,total),
                     allowed_root=details['folder'],output_path=staged)
@@ -207,4 +231,5 @@ class SubtitleWorker:
                 self.report(task,'replacement_review',count,count)
                 logging.exception('Translation retained; replacement requires review')
                 return
+            self.clear_resume(task)
             self.safe_finalize(journal)
