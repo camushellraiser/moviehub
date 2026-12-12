@@ -74,7 +74,7 @@ def task_inventory(local,password):
     for t in tasks:
         ident=t.findtext('id','')
         if not ident.isdigit() or ident in result: raise ValueError('Invalid task inventory ID')
-        result[ident]={k:t.findtext(k,'') for k in ('type','infohash','infohash_v2','progress_permillage','state','created_time','name')}
+        result[ident]={k:t.findtext(k,'') for k in ('type','infohash','infohash_v2','progress_permillage','state','created_time','finish_time','size','name')}
     return result
 
 
