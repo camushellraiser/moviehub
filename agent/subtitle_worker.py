@@ -1,12 +1,62 @@
 """Background subtitle worker for completed, explicitly authorized MovieHub tasks."""
 import logging
+import re
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from bitcomet_details import completed_details, completed_files
-from subtitle_job import process
-from subtitle_translate import parse
+from subtitle_job import process, decode_srt
 import requests
+
+def name_hint(path):
+    name=unicodedata.normalize('NFKD',path.stem).encode('ascii','ignore').decode().lower()
+    words=re.sub(r'[^a-z0-9]+',' ',name)
+    tokens=set(words.split())
+    latin=bool(tokens & {'latino','latam','latina','mexico','mexican','419','mexicano'}) or 'es mx' in words or 'latin america' in words or 'latin american' in words
+    spanish=latin or bool(tokens & {'es','spa','esp','spanish','espanol','castellano'})
+    forced=bool(tokens & {'forced','forzado','forzados','commentary','comentarios','sample'})
+    return latin,spanish,forced
+
+def subtitle_language(blocks):
+    from langdetect import detect_langs, DetectorFactory
+    from langdetect.lang_detect_exception import LangDetectException
+    DetectorFactory.seed=0
+    step=max(1,len(blocks)//100)
+    sample=' '.join(re.sub(r'<[^>]+>','',b[2]) for b in blocks[::step][:100])
+    if sum(c.isalpha() for c in sample)<80:
+        return None
+    try:
+        result=detect_langs(sample)
+    except LangDetectException:
+        return None
+    return result[0].lang if result and result[0].prob>=0.85 else None
+
+def select_subtitle(video, subs, identify=subtitle_language):
+    """Rank real SRT contents, using filename hints only as tie-breakers."""
+    candidates=[]
+    uncertain_spanish=False
+    for source in sorted(set(subs)):
+        latin,spanish_hint,forced=name_hint(source)
+        try:
+            blocks=decode_srt(source.read_bytes())
+        except (OSError,UnicodeError,ValueError):
+            uncertain_spanish |= spanish_hint
+            continue
+        lang=identify(blocks)
+        if lang not in ('es','en'):
+            uncertain_spanish |= lang is None and spanish_hint
+            continue
+        score=(lang!='es',forced,not latin if lang=='es' else False,
+               source.parent!=video.parent,-len(blocks),str(source).casefold())
+        candidates.append((score,source,lang,len(blocks)))
+    if not candidates:
+        return None, 'review_language' if uncertain_spanish else 'no_supported_language'
+    best=min(candidates,key=lambda x:x[0])
+    # Never translate an English file if a potentially Spanish SRT could not be verified.
+    if best[2]=='en' and uncertain_spanish:
+        return None,'review_language'
+    return best[1:],None
 
 class SubtitleWorker:
     def __init__(self,password):
@@ -64,19 +114,24 @@ class SubtitleWorker:
             files=completed_files(local,self.password,task,details['folder'])
             videos=[p for p in files if p.suffix.lower() in ('.mp4','.mkv','.avi')]
             subs=[p for p in files if p.suffix.lower()=='.srt']
-            if len(videos)!=1 or len(subs)!=1:
-                self.report(task,'Sin subtítulo único'); return
-            video,source=videos[0],subs[0]
-            if video.parent!=source.parent:
-                self.report(task,'Revisar ubicación del SRT')
+            if len(videos)!=1:
+                self.report(task,'multiple_videos' if videos else 'waiting_files')
+                if not videos:
+                    self.retry_at[task]=time.monotonic()+60
+                    self.seen.discard(task)
                 return
-            blocks=parse(source.read_text(encoding='utf-8-sig'))
-            from langdetect import detect, DetectorFactory
-            DetectorFactory.seed=0
-            sample=' '.join(b[2] for b in blocks[:100])
-            if len(sample)<200:
-                self.report(task,'Idioma no identificado'); return
-            language=detect(sample)
-            if language!='en':
-                self.report(task,'ready' if language=='es' else 'Idioma no compatible',len(blocks) if language=='es' else 0,len(blocks)); return
-            process(video,source,Path.home()/'.moviehub'/'subtitles',False,lambda status,done,total:self.report(task,status,done,total))
+            if not subs:
+                self.report(task,'no_subtitles')
+                return
+            video=videos[0]
+            selected,status=select_subtitle(video,subs)
+            if not selected:
+                self.report(task,status)
+                return
+            source,language,count=selected
+            if language=='es':
+                self.report(task,'spanish',count,count)
+                return
+            process(video,source,Path.home()/'.moviehub'/'subtitles',False,
+                    lambda status,done,total:self.report(task,status,done,total),
+                    allowed_root=details['folder'])
