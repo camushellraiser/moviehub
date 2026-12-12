@@ -6,7 +6,7 @@ if (!(Test-Path $python) -or !(Test-Path $server)) { throw 'Missing translator i
 $secret = Read-Host 'Enter existing translator token' -AsSecureString
 $secret | ConvertFrom-SecureString | Set-Content (Join-Path $root 'token.dpapi')
 $runner = @'
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 $root = Join-Path $env:USERPROFILE 'MovieHubTranslator'
 $s = Get-Content (Join-Path $root 'token.dpapi') | ConvertTo-SecureString
 $p = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)
