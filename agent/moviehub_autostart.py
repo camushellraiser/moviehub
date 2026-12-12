@@ -77,7 +77,7 @@ class VerifiedResponse:
     def json(self):return self.data
 
 def add_verified(local,password,*args,**kwargs):
-    """Add stopped, verify the new task, then start it exactly once."""
+    """Request native auto-start; only fall back for a verified newly added task."""
     body=kwargs.get('json')
     if not isinstance(body,dict) or body.get('start_later') is not True or not password:
         raise ValueError('No se puede verificar una tarea nueva')
@@ -87,6 +87,10 @@ def add_verified(local,password,*args,**kwargs):
         raise ValueError('Selección de archivos inválida')
     wanted=Counter((canonical(name),bit=='1') for name,bit in zip(names,mask))
     before=task_inventory(local,password)
+    if any(row.get("infohash","").lower()==infohash for row in before.values()):
+        raise ValueError("Ya existe una tarea para estos metadatos; no se modificó")
+    # Keep the exact user-selected file mask and let BitComet start natively.
+    kwargs=dict(kwargs,json=dict(body,start_later=False))
     response=local.post(*args,**kwargs)
     response.raise_for_status()
     data=response.json()
@@ -101,42 +105,52 @@ def add_verified(local,password,*args,**kwargs):
             if row and row['infohash'].lower()==infohash:
                 expected=row;break
             time.sleep(1)
-        if not expected or expected['type']!='BT' or not expected['created_time'].isdigit() or expected['state']!='stopped':
-            raise ValueError('No se confirmó una tarea nueva detenida')
+        if not expected or expected['type']!='BT' or not expected['created_time'].isdigit() or expected['state'] not in ('running','stopped') and expected['progress_permillage']!='1000':
+            raise ValueError('No se confirmó la identidad de la nueva tarea')
         if any(row.get('infohash','').lower()==infohash for row in before.values()):
             raise ValueError('Ya existía una tarea para estos metadatos')
-        # The file-selection table can lag task creation. Wait only for the
-        # original verified identity while it remains stopped.
         identity=lambda x:(x.get('type'),x.get('infohash','').lower(),x.get('created_time'))
-        selection_ok=False
-        for attempt in range(10):
-            current=task_inventory(local,password).get(task)
-            if not current or identity(current)!=identity(expected) or current['state']!='stopped':
-                raise ValueError('La tarea cambió antes del inicio')
-            try:
-                selection_ok=Counter(selected_files(local,password,task))==wanted
-            except ValueError:
-                selection_ok=False
-            if selection_ok:break
-            time.sleep(1)
-        if not selection_ok:
-            raise ValueError('No se confirmó la selección de archivos; tarea detenida')
-        fresh=task_inventory(local,password).get(task)
-        identity=lambda x:(x.get('type'),x.get('infohash','').lower(),x.get('created_time'))
-        if not fresh or identity(fresh)!=identity(expected) or fresh['state']!='stopped':
-            raise ValueError('La tarea cambió antes del inicio')
-        if fresh.get('progress_permillage')=='1000':
-            status='done';result='BitComet ID: '+task+' · Archivos ya completos'
-        else:
-            r=local.get(BASE+'/panel/task_action',params={'id':task,'action':'start'},auth=('moviehub',password),timeout=15,allow_redirects=False)
-            r.raise_for_status()
-            if r.status_code not in (302,303):raise ValueError('BitComet no confirmó el comando de inicio')
-            for attempt in range(15):
-                now=task_inventory(local,password).get(task)
-                if now and identity(now)==identity(expected) and (now['state']=='running' or now['progress_permillage']=='1000'):
-                    status='done';result='BitComet ID: '+task+' · Inicio automático confirmado';break
+        def current_task():
+            row=task_inventory(local,password).get(task)
+            if not row or identity(row)!=identity(expected):
+                raise ValueError('La tarea cambió antes de confirmar el inicio')
+            return row
+        def confirmed(row):
+            return row['state']=='running' or row['progress_permillage']=='1000'
+        # Native auto-start is authoritative; do not send an extra start.
+        fresh=expected
+        for attempt in range(8):
+            if confirmed(fresh): break
+            time.sleep(.5)
+            fresh=current_task()
+        if not confirmed(fresh):
+            # Older builds may still create a stopped task. Fall back only
+            # when its original selection and identity can be verified.
+            selection_ok=False
+            for attempt in range(10):
+                fresh=current_task()
+                if confirmed(fresh):break
+                if fresh['state']!='stopped':raise ValueError('Estado de inicio inesperado')
+                try:
+                    selection_ok=Counter(selected_files(local,password,task))==wanted
+                except ValueError:
+                    selection_ok=False
+                if selection_ok:break
                 time.sleep(1)
-            if status!='done':raise ValueError('No se confirmó el inicio; consulta Descargas')
+            fresh=current_task()
+            if not confirmed(fresh):
+                if not selection_ok or fresh['state']!='stopped':
+                    raise ValueError('No se confirmó la selección de archivos; tarea detenida')
+                r=local.get(BASE+'/panel/task_action',params={'id':task,'action':'start'},auth=('moviehub',password),timeout=15,allow_redirects=False)
+                r.raise_for_status()
+                if r.status_code not in (302,303):raise ValueError('BitComet no confirmó el comando de inicio')
+                for attempt in range(15):
+                    fresh=current_task()
+                    if confirmed(fresh):break
+                    time.sleep(1)
+        if not confirmed(fresh):raise ValueError('No se confirmó el inicio; consulta Descargas')
+        status='done'
+        result='BitComet ID: '+task+' · '+('Archivos ya completos' if fresh['progress_permillage']=='1000' else 'Inicio automático confirmado')
     except Exception as exc:
         result='BitComet ID: '+task+' · '+(str(exc)[:150] if isinstance(exc,ValueError) else 'No se confirmó el inicio; consulta Descargas')
     data=dict(data,moviehub_start_status=status,moviehub_start_result=result)
