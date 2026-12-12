@@ -3,7 +3,6 @@ import argparse
 import json
 import re
 from pathlib import Path
-import urllib.request
 
 TIMING = re.compile(r'^\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}.*$')
 def parse(text):
@@ -18,21 +17,16 @@ def parse(text):
 _engine=None
 def translate(batch):
     global _engine
-    import keyring, requests, time
+    import keyring, requests
     token=keyring.get_password('MovieHub Agent AL','translator_token')
     if token:
         with requests.Session() as session:
             session.trust_env=False
-            while True:
-                try:
-                    r=session.post('http://192.168.1.107:8765/translate',headers={'Authorization':'Bearer '+token},json={'lines':batch},timeout=60)
-                    r.raise_for_status()
-                    result=r.json()['translations']
-                    if not isinstance(result,list) or len(result)!=len(batch) or any(not isinstance(x,str) or not x.strip() or re.search(r'\n\s*\n',x) for x in result): raise ValueError('Invalid remote translation')
-                    return result
-                except (requests.ConnectionError,requests.Timeout):
-                    print('Dell no disponible; reintento en 30 segundos',flush=True)
-                    time.sleep(30)
+            r=session.post('http://192.168.1.107:8765/translate',headers={'Authorization':'Bearer '+token},json={'lines':batch},timeout=60)
+            r.raise_for_status()
+            result=r.json()['translations']
+            if not isinstance(result,list) or len(result)!=len(batch) or any(not isinstance(x,str) or not x.strip() or re.search(r'\n\s*\n',x) for x in result): raise ValueError('Invalid remote translation')
+            return result
     import torch
     from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
     if _engine is None:
