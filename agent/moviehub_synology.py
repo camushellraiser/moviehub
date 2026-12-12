@@ -1,0 +1,196 @@
+"""Read-only NAS verification. Never copies, changes or deletes media."""
+import hashlib
+import json
+import logging
+import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path, PureWindowsPath
+
+from bitcomet_details import ROOT, completed_details, completed_files, task_inventory
+
+POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='moviehub-nas')
+_future = None
+_last = 0.0
+VIDEO = {'.mp4', '.mkv', '.avi', '.mov', '.m4v', '.webm', '.ts', '.mpg', '.mpeg'}
+FINAL = {'spanish', 'replaced', 'no_subtitles', 'no_supported_language'}
+MAX_SRT = 8 * 1024 * 1024
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+def relative(path, root):
+    p = Path(path).resolve()
+    r = Path(root).resolve()
+    if p == r or not p.is_relative_to(r):
+        raise ValueError('Path outside monitored source')
+    return str(p.relative_to(r))
+
+def media_manifest(paths, root=ROOT):
+    items = []
+    for p in sorted(set(map(Path, paths))):
+        ext = p.suffix.lower()
+        if ext not in VIDEO | {'.srt'} or not p.is_file():
+            continue
+        name = relative(p, root)
+        stat = p.stat()
+        if stat.st_size <= 0:
+            continue
+        digest = None
+        if ext == '.srt':
+            if stat.st_size > MAX_SRT:
+                raise ValueError('SRT exceeds verification limit')
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            if p.stat().st_mtime_ns != stat.st_mtime_ns:
+                raise ValueError('Local subtitle is changing')
+        items.append(dict(path=name, size=stat.st_size, mtime=stat.st_mtime,
+                          digest=digest, video=ext in VIDEO))
+    if not any(x['video'] for x in items):
+        raise ValueError('No completed video')
+    return items
+
+def result_for(items, nas, subtitle_status):
+    """Measure files confirmed on NAS, never infer network bytes from file size."""
+    total = sum(x['size'] for x in items)
+    arrived = 0
+    verified = 0
+    count = len(items)
+    if not nas.is_dir():
+        return dict(sync_status='nas_unavailable', files_total=count, files_verified=0,
+                    bytes_total=total, bytes_verified=0)
+    for item in items:
+        p = nas / item['path']
+        try:
+            if not p.is_file():
+                continue
+            s = p.stat()
+            if s.st_size != item['size']:
+                continue
+            if item['digest']:
+                if s.st_size > MAX_SRT or hashlib.sha256(p.read_bytes()).hexdigest() != item['digest']:
+                    continue
+                if p.stat().st_mtime_ns != s.st_mtime_ns:
+                    continue
+            elif abs(s.st_mtime - item['mtime']) > 2:
+                # A same-sized stale/preallocated video is not a confirmed copy.
+                continue
+            arrived += item['size']
+            verified += 1
+        except OSError:
+            continue
+    if verified == count and subtitle_status in FINAL:
+        status = 'verified'
+    elif subtitle_status not in FINAL:
+        status = 'waiting_subtitles'
+    elif verified:
+        status = 'partial'
+    else:
+        status = 'waiting'
+    return dict(sync_status=status, files_total=count, files_verified=verified,
+                bytes_total=total, bytes_verified=arrived)
+
+def config_path(state):
+    return Path(state).parent / 'synology.json'
+
+def read_config(state):
+    conf = json.loads(config_path(state).read_text(encoding='utf-8-sig'))
+    root = str(conf['nas_root']).strip()
+    if not root.startswith('\\\\') or not PureWindowsPath(root).is_absolute():
+        raise ValueError('Expected UNC NAS folder')
+    return Path(root)
+
+def cycle(state,password,token,url,key,owner,device,fingerprint):
+    import requests
+    state = Path(state)
+    try:
+        nas = read_config(state)
+    except (OSError, KeyError, ValueError, TypeError):
+        return
+    cache = state.parent / 'synology.sqlite3'
+    with sqlite3.connect(cache, timeout=5) as conn, requests.Session() as local, requests.Session() as remote:
+        local.trust_env = False
+        conn.execute('create table if not exists media(id text primary key, task_id text, payload text, subtitle_status text, checked_at text, verified integer default 0)')
+        # History is durable even if BitComet retires a translated task.
+        history_file = state.parent / 'history' / 'history.sqlite3'
+        if not history_file.is_file():
+            return
+        with sqlite3.connect(history_file,timeout=5) as hist:
+            records = hist.execute('select id,task_id,infohash,receipt,payload from records').fetchall()
+        by_task = {}
+        for ident,task,h,receipt,payload in records:
+            record=json.loads(payload)
+            if receipt:
+                try:
+                    data=json.loads((state/'retire'/receipt/'complete.json').read_text(encoding='utf-8'))
+                    if str(data['task'])!=task or data['infohash'].lower()!=h:
+                        continue
+                    paths = [Path(data['video']),Path(data['source'])]
+                    items=media_manifest(paths)
+                    if not any(x['digest']==data.get('translated') for x in items):
+                        # Replacement must include the finished SRT.
+                        continue
+                    save_manifest(conn,ident,task,items,'replaced')
+                except (OSError,ValueError,KeyError,TypeError):
+                    continue
+            else:
+                by_task.setdefault(task,[]).append((ident,h,record))
+        try:
+            inventory=task_inventory(local,password)
+            for task,entries in by_task.items():
+                item=inventory.get(task)
+                if not item or item.get('progress_permillage')!='1000':
+                    continue
+                ident=fingerprint(device,task,item)
+                for rid,h,record in entries:
+                    if rid!=ident or h!=(item.get('infohash') or '').lower():
+                        continue
+                    try:
+                        details=completed_details(local,password,task)
+                        if not details: continue
+                        paths=completed_files(local,password,task,details['folder'])
+                        items=media_manifest(paths)
+                        save_manifest(conn,rid,task,items,record.get('subtitle_status','not_checked'))
+                    except (OSError,ValueError,KeyError):
+                        continue
+        except Exception:
+            logging.warning('NAS monitor: BitComet inventory unavailable')
+        conn.commit()
+        # Rotate incomplete records; completed verification remains in history.
+        pending=conn.execute('select id,task_id,payload,subtitle_status from media where verified=0 order by checked_at is not null, checked_at limit 25').fetchall()
+        for rid,task,raw,sub in pending:
+            items=json.loads(raw)
+            try:
+                result=result_for(items,nas,sub)
+            except (OSError,ValueError):
+                result=dict(sync_status='nas_unavailable',files_total=len(items),files_verified=0,
+                            bytes_total=sum(x['size'] for x in items),bytes_verified=0)
+            checked=now()
+            body=dict(result,owner_id=owner,device_id=device,history_id=rid,task_id=task,checked_at=checked)
+            r=remote.post(url+'/rest/v1/moviehub_sync',params={'on_conflict':'device_id,history_id'},
+                          headers={'apikey':key,'Authorization':'Bearer '+token,'Prefer':'resolution=merge-duplicates,return=minimal'},
+                          json=body,timeout=10)
+            if r.status_code in (400,401,403,404):
+                logging.warning('NAS monitor: Supabase migration or authorization required')
+                return
+            r.raise_for_status()
+            conn.execute('update media set checked_at=?,verified=? where id=?',(checked,int(result['sync_status']=='verified'),rid))
+            conn.commit()
+
+def save_manifest(conn,ident,task,items,status):
+    raw=json.dumps(items,ensure_ascii=False,sort_keys=True)
+    conn.execute('''insert into media(id,task_id,payload,subtitle_status) values(?,?,?,?)
+       on conflict(id) do update set payload=excluded.payload,subtitle_status=excluded.subtitle_status,
+       verified=case when media.payload=excluded.payload and media.subtitle_status=excluded.subtitle_status then media.verified else 0 end,
+       checked_at=case when media.payload=excluded.payload and media.subtitle_status=excluded.subtitle_status then media.checked_at else null end''',
+       (ident,task,raw,status))
+
+def schedule(state,password,token,url,key,owner,device,fingerprint):
+    global _future,_last
+    if _future and not _future.done(): return
+    if _future:
+        try: _future.result()
+        except Exception as exc: logging.warning('NAS monitor unavailable: %s',type(exc).__name__)
+    if time.monotonic()-_last<20: return
+    _last=time.monotonic()
+    _future=POOL.submit(cycle,state,password,token,url,key,owner,device,fingerprint)
