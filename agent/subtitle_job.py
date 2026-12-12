@@ -1,22 +1,39 @@
 """Run only on explicitly approved, completed media folders.
 Keeps originals outside the media library; never touches video files."""
-import argparse, hashlib, json, os, re, time
+import argparse, hashlib, json, os, tempfile
 from pathlib import Path
 from subtitle_translate import parse, translate
 
 def atomic(path, data):
-    tmp=path.with_suffix(path.suffix+'.tmp')
-    tmp.write_text(data,encoding='utf-8')
-    os.replace(tmp,path)
+    fd,name=tempfile.mkstemp(prefix='.'+path.name+'.',suffix='.tmp',dir=path.parent)
+    tmp=Path(name)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 def process(video, source, state, retire=False, report=lambda status,done,total:None):
     video,source=video.resolve(strict=True),source.resolve(strict=True)
     if video.suffix.lower() not in ('.mkv','.mp4','.avi') or source.suffix.lower()!='.srt' or video.parent!=source.parent:
         raise ValueError('Select a video and its SRT in the same completed folder')
     target=video.with_suffix('.es-MX.srt')
-    if target==source: return
-    if target.exists(): raise FileExistsError(target)
     original=parse(source.read_text(encoding='utf-8-sig'))
+    if target==source:
+        report('ready',len(original),len(original))
+        return
+    if target.exists():
+        existing=parse(target.read_text(encoding='utf-8-sig'))
+        if [b[:2] for b in existing]!=[b[:2] for b in original]:
+            raise ValueError('Existing Spanish subtitle has different timing; retained for review')
+        from langdetect import detect
+        if detect(' '.join(b[2] for b in existing[:100]))!='es':
+            raise ValueError('Existing subtitle is not confirmed Spanish; retained for review')
+        report('ready',len(original),len(original))
+        return
     digest=hashlib.sha256(source.read_bytes()).hexdigest()
     state.mkdir(parents=True,exist_ok=True)
     key=hashlib.sha256(str(source).encode()).hexdigest()
@@ -33,7 +50,20 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
     output='\n\n'.join('\n'.join((b[0],b[1],t)) for b,t in zip(original,done))+'\n'
     if [b[:2] for b in parse(output)]!=[b[:2] for b in original] or hashlib.sha256(source.read_bytes()).hexdigest()!=digest:
         raise ValueError('Validation failed or source changed')
-    with target.open('x',encoding='utf-8') as f: f.write(output)
+    # Publish the complete file at once, without overwriting an existing SRT.
+    fd,name=tempfile.mkstemp(prefix='.'+target.name+'.',suffix='.tmp',dir=target.parent)
+    tmp=Path(name)
+    try:
+        with os.fdopen(fd,'w',encoding='utf-8') as f:
+            f.write(output)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.name=='nt':
+            os.rename(tmp,target)  # Windows rename fails if the target exists.
+        else:
+            os.link(tmp,target)
+    finally:
+        tmp.unlink(missing_ok=True)
     print('Listo:',target,flush=True)
     if retire:
         # Explicit operator confirmation that no active torrent needs this file.
