@@ -38,3 +38,21 @@ def candidates(details):
     source=subs[0]
     if not re.search(r'(?:^|[ ._-])(?:en|eng|english)(?:[ ._-]|$)',source.stem,re.I): return []
     return [(videos[0],source)]
+
+
+def completed_files(local,password,task_id,folder):
+    if not re.fullmatch(r'\d+',str(task_id)): raise ValueError('Invalid task ID')
+    r=local.get(BASE+'/panel/task_detail',params={'id':task_id,'show':'files'},auth=('moviehub',password),timeout=15,allow_redirects=False)
+    r.raise_for_status()
+    if r.status_code!=200: raise ValueError('Unexpected WebUI response')
+    soup=BeautifulSoup(r.text,'html.parser')
+    files=[]
+    for row in soup.find_all('tr'):
+        cells=row.find_all('td',recursive=False)
+        if len(cells)<4: continue
+        priority,progress,name=[c.get_text(' ',strip=True) for c in cells[:3]]
+        if priority.lower()=='banned' or progress!='100%': continue
+        path=(folder/name).resolve()
+        if not path.is_relative_to(folder) or not path.is_file(): continue
+        files.append(path)
+    return files
