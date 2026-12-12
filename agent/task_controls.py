@@ -2,6 +2,7 @@
 import hashlib
 import logging
 import re
+from urllib.parse import urlsplit, parse_qs
 from datetime import datetime, timezone
 from bitcomet_details import BASE, task_inventory
 
@@ -9,11 +10,30 @@ ACTIONS={'pause','resume','remove','retry'}
 RETRYABLE={'error','waiting','auth_error','replacement_waiting','replacement_review','waiting_files','review_language'}
 
 def fingerprint(device,task,row):
-    h=row.get('infohash','')
     created=row.get('created_time','')
-    if row.get('type')!='BT' or not re.fullmatch(r'[a-fA-F0-9]{40}',h) or not created.isdigit():
+    if row.get('type')!='BT' or not created.isdigit():
         return None
-    return hashlib.sha256(f'{device}|{task}|{h.lower()}|{created}'.encode()).hexdigest()
+    def valid(h,size):
+        return bool(re.fullmatch(r'[a-fA-F0-9]{'+str(size)+r'}',h) and int(h,16))
+    h=row.get('infohash','')
+    h2=row.get('infohash_v2','')
+    if not valid(h,40):
+        h=''
+    if not valid(h2,64):
+        h2=''
+    # Metadata-less magnets can still have a complete v2 multihash in the
+    # authenticated local task name. Do not accept truncated URI hashes.
+    name=row.get('name','')
+    if not h and not h2 and name.lower().startswith('magnet:?'):
+        try:
+            for xt in parse_qs(urlsplit(name).query).get('xt',[]):
+                match=re.fullmatch(r'urn:btmh:1220([a-fA-F0-9]{64})',xt,re.I)
+                if match and valid(match.group(1),64): h2=match.group(1); break
+        except ValueError: pass
+    if not h and not h2: return None
+    # Preserve existing v1 keys; v2 uses its SHA-256 identity.
+    ident=h.lower() if h else 'v2:'+h2.lower()
+    return hashlib.sha256(f'{device}|{task}|{ident}|{created}'.encode()).hexdigest()
 
 def execute(local,password,worker,device,job):
     task=str(job['task_id']);action=job['action']
