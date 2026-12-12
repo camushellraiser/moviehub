@@ -5,10 +5,10 @@ $python = (Get-Command python.exe -ErrorAction Stop).Source
 if (!(Test-Path $agent)) { throw "MovieHub v1.4 not found: $agent" }
 $files = @{
     'subtitle_translate.py' = 'e8fdedf77c35a118da601a28ae7c757308a9917b9dfc171daa1ca15ae9a311ad'
-    'subtitle_job.py' = 'dc354b500c5e1215d6c44220f012d825301dcdd2b94eeaea14f3fd6684346530'
-    'subtitle_worker.py' = 'a6e2da1f794cc1f8b2d7dfe7d79a6d5239a18619e8d583066a9db4d8120b9d2a'
+    'subtitle_job.py' = 'c9efc5ce5c67cfd58b773e73df6b7ac788e189221de2a496aa6eb6b579302d72'
+    'subtitle_worker.py' = '16b54cafb1cd3a235c3aa7a530256d9b867723930d2dc2ec921f464b94035f5e'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/a84643d18b4daab6ec494f895a807e2e80ba3e05/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/e7a53e3f3ac9b6c4798e8e19602600142896c13f/agent/'
 $staging = Join-Path $env:TEMP ('MovieHubUpdate-' + [guid]::NewGuid().ToString())
 $backup = Join-Path $root ('backup-subtitles-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $staging | Out-Null
@@ -21,16 +21,18 @@ try {
         & $python -m py_compile $dest
         if ($LASTEXITCODE -ne 0) { throw "Python syntax validation failed: $name" }
     }
+    New-Item -ItemType Directory -Path $backup | Out-Null
+    foreach ($name in $files.Keys) { Copy-Item (Join-Path $root $name) $backup }
     $task = Get-ScheduledTask -TaskName 'MovieHub Agent' -ErrorAction SilentlyContinue
     if ($task) {
         if ($task.Actions.Arguments -notlike '*moviehub_agent_v14.py*') { throw 'Unexpected scheduled task configuration; no changes made.' }
-        Stop-ScheduledTask -TaskName 'MovieHub Agent'
+        if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName 'MovieHub Agent' }
     }
     Start-Sleep -Seconds 2
-    $running = Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^python(w)?\.exe$' -and $_.CommandLine -match 'moviehub_agent_v\d+\.py' }
-    if ($running) { throw 'Close the manual MovieHub agent before running the updater again.' }
-    New-Item -ItemType Directory -Path $backup | Out-Null
-    foreach ($name in $files.Keys) { Copy-Item (Join-Path $root $name) $backup }
+    $running = Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^python(w)?\.exe$' -and $_.CommandLine -match 'moviehub_agent_v(?:12|13|14)\.py(?:"|\s|$)' }
+    # Stop only Python processes running a known MovieHub agent script.
+    foreach ($proc in $running) { Stop-Process -Id $proc.ProcessId -Force -ErrorAction Stop }
+    Start-Sleep -Seconds 2
     try {
         foreach ($name in $files.Keys) { Copy-Item (Join-Path $staging $name) (Join-Path $root $name) -Force }
         if (!$task) {
