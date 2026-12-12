@@ -65,6 +65,7 @@ class SubtitleWorker:
         self.password=password
         self.pool=ThreadPoolExecutor(max_workers=1)
         self.future=None
+        self.active_task=None
         self.seen=set()
         self.retry_at={}
         self.progress={}
@@ -82,9 +83,12 @@ class SubtitleWorker:
             try: self.future.result()
             except Exception: logging.exception('Subtitle worker failed')
             self.future=None
+            self.active_task=None
         # A pending replacement is recoverable even after the task is removed.
         for journal in sorted((self.state/'retire').glob('*/pending.json')):
             if time.monotonic()<self.journal_retry.get(journal,0): continue
+            try: self.active_task=str(json.loads(journal.read_text(encoding='utf-8'))['task'])
+            except Exception: self.active_task=None
             self.future=self.pool.submit(self.safe_finalize,journal)
             return
         for row in rows:
@@ -92,8 +96,31 @@ class SubtitleWorker:
             task=str(row['task_id'])
             if task in self.seen or time.monotonic()<self.retry_at.get(task,0): continue
             self.seen.add(task)
+            self.active_task=task
             self.future=self.pool.submit(self.safe_run,task)
             break
+    def busy_for(self,task):
+        return self.active_task==str(task) and self.future is not None and not self.future.done()
+    def journals_for(self,task):
+        matches=[]
+        for journal in (self.state/'retire').glob('*/pending.json'):
+            try:
+                if str(json.loads(journal.read_text(encoding='utf-8'))['task'])==str(task):
+                    matches.append(journal)
+            except Exception:
+                # An unreadable pending journal is not safe to discard.
+                raise ValueError('Pending subtitle journal requires review')
+        return matches
+    def retry(self,task):
+        task=str(task)
+        if self.busy_for(task): raise ValueError('Subtitle processing is already active')
+        previous=self.progress.get(task,{})
+        if previous.get('subtitle_status') not in ('error','waiting','auth_error','replacement_waiting','replacement_review','waiting_files','review_language'):
+            raise ValueError('No retryable subtitle state')
+        for journal in self.journals_for(task): self.journal_retry.pop(journal,None)
+        self.seen.discard(task)
+        self.retry_at.pop(task,None)
+        self.report(task,'queued_retry',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
     def safe_run(self,task):
         try:
             self.run(task)
