@@ -5,15 +5,16 @@ $agent = Join-Path $root $agentName
 $python = (Get-Command python.exe -ErrorAction Stop).Source
 if (!(Test-Path $agent)) { throw "MovieHub v1.4 not found: $agent" }
 $files = @{
-    'task_controls.py' = 'ef86e340f69dd9c9cac7c8dae5cb3c10d261a07c93bbda50dbb1dff23e5b7db9'
+    'moviehub_history.py' = 'd01d0b89182d0bb509f68e8e2ad35c0a1a536866a55f619e50bc461bf70771a3'
+    'task_controls.py' = '06ff657bc112d8e5bdadcef77022a505195fb4849a9014eb7d237a0d1ae6a3b4'
     'patch_controls.py' = 'be1d04346edd07ccea7b2d4cb2412fac34f72bc6d5404d14fa096b57e1e10680'
-    'bitcomet_details.py' = '52830a82b38aa7521162b0c6f156e40623bc041539433b6a858d79225aa74f00'
+    'bitcomet_details.py' = 'f4a6400895e7885bd28ac71738ef8f841d1b50b94f82440641d0a905fda63c0d'
     'subtitle_worker.py' = '531700c30a5a00639f7f236aadd20ace78ade460d333e55b63003cce1c13e446'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/e10d5d68ac0a5115610120cd83feb03804ad3cd7/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/20fcd6413952a6b9894c45ba822c1a1dbfc69842/agent/'
 $staging = Join-Path $env:TEMP ('MovieHubControls-' + [guid]::NewGuid())
 $backup = Join-Path $root ('backup-controls-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-$install = @('task_controls.py','bitcomet_details.py','subtitle_worker.py',$agentName)
+$install = @('moviehub_history.py','task_controls.py','bitcomet_details.py','subtitle_worker.py',$agentName)
 New-Item -ItemType Directory -Path $staging | Out-Null
 try {
     foreach ($name in $files.Keys) {
@@ -52,7 +53,7 @@ try {
         Start-ScheduledTask -TaskName 'MovieHub Agent'
         throw
     }
-    Write-Host "MovieHub remote task controls installed. Backup: $backup"
+    Write-Host "MovieHub history and remote task controls installed. Backup: $backup"
     Write-Host 'No media files or credentials were changed.'
 } finally {
     Remove-Item -LiteralPath $staging -Recurse -Force
