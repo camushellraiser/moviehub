@@ -126,11 +126,13 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
                     if str(data['task'])!=task or data['infohash'].lower()!=h:
                         continue
                     paths = [Path(data['video']),Path(data['source'])]
+                    if data.get('english'): paths.append(Path(data['english']))
                     items=media_manifest(paths)
+                    if data.get('english_digest') and not any(x['digest']==data['english_digest'] for x in items): continue
                     if not any(x['digest']==data.get('translated') for x in items):
                         # Replacement must include the finished SRT.
                         continue
-                    save_manifest(conn,ident,task,items,'replaced')
+                    save_manifest(conn,ident,task,items,'spanish' if data.get('subtitle_status')=='spanish' else 'replaced')
                 except (OSError,ValueError,KeyError,TypeError):
                     continue
             else:
