@@ -40,7 +40,7 @@ def _translate_once(batch, retry=False):
     inputs=tokenizer(batch,return_tensors='pt',padding=True)
     if inputs.input_ids.shape[1]>512: raise ValueError('Subtitle exceeds model input limit')
     with torch.inference_mode():
-        tokens=model.generate(**inputs,forced_bos_token_id=tokenizer.convert_tokens_to_ids('spa_Latn'),max_new_tokens=256,num_beams=3 if retry else 1)
+        tokens=model.generate(**inputs,forced_bos_token_id=tokenizer.convert_tokens_to_ids('spa_Latn'),max_new_tokens=256,num_beams=5 if retry else 3)
     result=tokenizer.batch_decode(tokens,skip_special_tokens=True)
     if len(result)!=len(batch) or any(not x.strip() or re.search(r'\n\s*\n',x) for x in result): raise ValueError('Invalid translation')
     return result
