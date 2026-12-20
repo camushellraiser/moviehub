@@ -3,6 +3,7 @@ Keeps originals outside the media library; never touches video files."""
 import argparse, hashlib, json, os, tempfile, re
 from pathlib import Path
 from subtitle_translate import parse, translate
+from subtitle_quality import reasons, validate_pairs
 
 def atomic(path, data):
     fd,name=tempfile.mkstemp(prefix='.'+path.name+'.',suffix='.tmp',dir=path.parent)
@@ -53,6 +54,7 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
         from langdetect import detect
         if detect(' '.join(b[2] for b in existing[:100]))!='es':
             raise ValueError('Existing subtitle is not confirmed Spanish; retained for review')
+        validate_pairs(original,existing)
         report('ready',len(original),len(original))
         return
     digest=hashlib.sha256(source_data).hexdigest()
@@ -62,6 +64,11 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
     saved=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.exists() else {}
     done=saved.get('translated',[]) if saved.get('digest')==digest else []
     if len(done)>len(original) or any(not isinstance(t,str) or not t.strip() for t in done): raise ValueError('Invalid checkpoint')
+    # Recheck older checkpoints before use; retranslate from the first suspect cue.
+    bad=next((i for i,t in enumerate(done) if reasons(original[i][2],t)),None)
+    if bad is not None:
+        done=done[:bad]
+        atomic(checkpoint,json.dumps(dict(digest=digest,translated=done),ensure_ascii=False))
     report('translating',len(done),len(original))
     for i in range(len(done),len(original),12):
         done.extend(translate([b[2] for b in original[i:i+12]]))
@@ -71,6 +78,7 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
     output='\n\n'.join('\n'.join((b[0],b[1],t)) for b,t in zip(original,done))+'\n'
     if [b[:2] for b in parse(output)]!=[b[:2] for b in original] or hashlib.sha256(source.read_bytes()).hexdigest()!=digest:
         raise ValueError('Validation failed or source changed')
+    validate_pairs(original,parse(output))
     # Publish the complete file at once, without overwriting an existing SRT.
     fd,name=tempfile.mkstemp(prefix='.'+target.name+'.',suffix='.tmp',dir=target.parent)
     tmp=Path(name)
@@ -150,6 +158,7 @@ def prepare_replacement(video,source,folder,root,state,task,infohash,identify,st
     if (identify(orig_blocks)!='en' or identify(trans_blocks)!='es'
             or [b[:2] for b in orig_blocks]!=[b[:2] for b in trans_blocks]):
         raise ValueError('Language or timing validation failed')
+    validate_pairs(orig_blocks,trans_blocks)
     ident=hashlib.sha256((str(task)+':'+infohash.lower()+':'+str(source)).encode()).hexdigest()
     directory=state/'retire'/ident
     directory.mkdir(parents=True,exist_ok=True)
@@ -177,6 +186,7 @@ def finish_replacement(journal,root,retire):
         raise ValueError('Backup checksum mismatch')
     if [b[:2] for b in decode_srt(original)]!=[b[:2] for b in decode_srt(translated)]:
         raise ValueError('Backup timing mismatch')
+    validate_pairs(decode_srt(original),decode_srt(translated))
     if any(p.is_file() and p.suffix.lower()=='.srt' and p.resolve() not in (source,target) for p in folder.rglob('*')):
         raise ValueError('Additional subtitles appeared')
     current=digest_bytes(source.read_bytes())
@@ -196,5 +206,125 @@ def finish_replacement(journal,root,retire):
         if digest_bytes(target.read_bytes())!=data['translated']: raise ValueError('Generated subtitle changed')
         target.unlink()
     # Keep both backups and receipt outside Peliculas; no retranslation after restart.
+    os.replace(journal,journal.with_name('complete.json'))
+    return data['total']
+
+def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,identify,generated=False):
+    """Stage verified copies and journal before retiring a completed task.
+    The English and Spanish sidecars are retained separately at the video stem.
+    No existing different subtitle is overwritten.
+    """
+    video,folder,root=map(lambda p:Path(p).resolve(strict=True),(video,folder,root))
+    state=Path(state).resolve()
+    if folder==root or not folder.is_relative_to(root) or not video.is_relative_to(folder) or video.suffix.lower() not in ('.mp4','.mkv','.avi'):
+        raise ValueError('Invalid completed media folder')
+    if not str(task).isdigit() or not re.fullmatch(r'[0-9a-fA-F]{40}',infohash): raise ValueError('Unverified task identity')
+    if not video.is_file(): raise ValueError('Video missing')
+    spanish=Path(spanish).resolve(strict=True)
+    english=Path(english).resolve(strict=True) if english else None
+    if spanish.suffix.lower()!='.srt' or not spanish.is_relative_to(state if generated else folder):
+        raise ValueError('Invalid Spanish subtitle path')
+    if english and (english.suffix.lower()!='.srt' or not english.is_relative_to(folder) or english==spanish):
+        raise ValueError('Invalid English subtitle path')
+    if generated and not english: raise ValueError('Missing original English subtitle')
+    sp=spanish.read_bytes(); sb=decode_srt(sp)
+    en=english.read_bytes() if english else None
+    if identify(sb)!='es' or (english and identify(decode_srt(en))!='en'):
+        raise ValueError('Unconfirmed subtitle language')
+    if generated: validate_pairs(decode_srt(en),sb)
+    else:
+        # Standalone checks on native Spanish only; independent translations may
+        # legitimately differ in wording and timing.
+        from subtitle_quality import QualityError
+        for cue in sb:
+            if reasons(None,cue[2]): raise QualityError('Native Spanish requires quality review: '+cue[0])
+    ident=hashlib.sha256((str(task)+':'+infohash.lower()+':pair:'+str(video)).encode()).hexdigest()
+    directory=state/'retire'/ident
+    directory.mkdir(parents=True,exist_ok=True)
+    journal=directory/'pending.json'
+    if journal.exists(): return journal
+    outputs=[]; inputs=[]
+    pairs=[('translated.srt',sp,video.with_suffix('.spa.srt'),None if generated else spanish)]
+    if english: pairs.append(('original.srt',en,video.with_suffix('.eng.srt'),english))
+    for label,data,dest,source in pairs:
+        if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.read_bytes()!=data)):
+            raise ValueError('Existing different subtitle retained for review')
+        backup=directory/label
+        if backup.exists() and backup.read_bytes()!=data: raise ValueError('Backup differs')
+        if not backup.exists(): atomic_bytes(backup,data)
+        if backup.read_bytes()!=data: raise ValueError('Backup verification failed')
+        digest=digest_bytes(data)
+        outputs.append(dict(path=str(dest),backup=label,digest=digest))
+        if source: inputs.append(dict(path=str(source),digest=digest,output=str(dest)))
+    payload=dict(mode='language_pair',task=str(task),infohash=infohash.lower(),folder=str(folder),
+                 video=str(video),video_size=video.stat().st_size,source=str(video.with_suffix('.spa.srt')),
+                 target=str(video.with_suffix('.spa.srt')),original=digest_bytes(en or sp),translated=digest_bytes(sp),
+                 english=str(video.with_suffix('.eng.srt')) if english else None,english_digest=digest_bytes(en) if english else None,
+                 subtitle_status='replaced' if generated else 'spanish',total=len(sb),inputs=inputs,outputs=outputs)
+    atomic(journal,json.dumps(payload,ensure_ascii=False))
+    return journal
+
+def publish_verified(path,data):
+    """Install atomically without replacing an existing different file."""
+    if path.is_symlink(): raise ValueError('Unexpected symlink')
+    if path.exists():
+        if path.is_file() and path.read_bytes()==data: return
+        raise ValueError('Different destination subtitle retained')
+    fd,name=tempfile.mkstemp(prefix='.'+path.name+'.',suffix='.tmp',dir=path.parent)
+    tmp=Path(name)
+    try:
+        with os.fdopen(fd,'wb') as f:
+            f.write(data);f.flush();os.fsync(f.fileno())
+        if os.name=='nt': os.rename(tmp,path)
+        else: os.link(tmp,path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if path.read_bytes()!=data: raise ValueError('Published subtitle differs')
+
+def finish_language_pair(journal,root,retire):
+    """Recover safely after interruption. Keep both verified sidecars and backups."""
+    data=json.loads(journal.read_text(encoding='utf-8'))
+    if data.get('mode')!='language_pair': raise ValueError('Legacy journal requires review')
+    video,folder,root=map(lambda p:Path(p).resolve(strict=True),(data['video'],data['folder'],root))
+    if folder==root or not folder.is_relative_to(root) or not video.is_relative_to(folder) or video.stat().st_size!=data['video_size']:
+        raise ValueError('Media identity changed')
+    expected={video.with_suffix('.spa.srt'):'translated.srt'}
+    if data.get('english'): expected[video.with_suffix('.eng.srt')]='original.srt'
+    copies={}
+    for item in data['outputs']:
+        p=Path(item['path'])
+        if item['backup']!=expected.get(p) or p.is_symlink(): raise ValueError('Unexpected destination')
+        b=(journal.parent/item['backup']).read_bytes()
+        if digest_bytes(b)!=item['digest']: raise ValueError('Backup checksum mismatch')
+        if p.exists() and (not p.is_file() or p.read_bytes()!=b): raise ValueError('Destination changed')
+        copies[p]=b
+    if set(copies)!=set(expected): raise ValueError('Incomplete language pair')
+    if data['subtitle_status']=='replaced':
+        validate_pairs(decode_srt(copies[video.with_suffix('.eng.srt')]),decode_srt(copies[video.with_suffix('.spa.srt')]))
+    inputs=[]; missing=False
+    for item in data['inputs']:
+        p=Path(item['path']);dest=Path(item['output'])
+        if not p.resolve().is_relative_to(folder) or p.suffix.lower()!='.srt' or p.is_symlink() or dest not in copies or digest_bytes(copies[dest])!=item['digest']:
+            raise ValueError('Unexpected source path')
+        if p.exists():
+            if not p.is_file() or digest_bytes(p.read_bytes())!=item['digest']: raise ValueError('Original subtitle changed')
+        else:
+            if not dest.is_file() or dest.read_bytes()!=copies[dest]: raise ValueError('Original missing before copy')
+            missing=True
+        inputs.append((p,dest,item['digest']))
+    retire(data['task'],data['infohash'],folder,not missing)
+    if not video.is_file() or video.stat().st_size!=data['video_size']: raise ValueError('Video changed during retirement')
+    for p,dest,digest in inputs:
+        if p.exists() and digest_bytes(p.read_bytes())!=digest: raise ValueError('Source changed during retirement')
+        if not p.exists() and (not dest.is_file() or dest.read_bytes()!=copies[dest]): raise ValueError('Source missing during retirement')
+    for dest,b in copies.items(): publish_verified(dest,b)
+    # Delete only redundant source names, after the new copy and retained
+    # backup have been checked. Never delete an unrelated or unselected SRT.
+    for p,dest,digest in inputs:
+        if p in copies or not p.exists(): continue
+        if digest_bytes(p.read_bytes())!=digest or dest.read_bytes()!=copies[dest]: raise ValueError('Cannot safely remove duplicate')
+        p.unlink()
+    for dest,b in copies.items():
+        if dest.read_bytes()!=b: raise ValueError('Final verification failed')
     os.replace(journal,journal.with_name('complete.json'))
     return data['total']
