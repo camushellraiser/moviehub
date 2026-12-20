@@ -99,14 +99,26 @@ function resetImportDraft(){
 resetButton.onclick=()=>{if(!sending)resetImportDraft();};
 urlImport.onsubmit=async e=>{e.preventDefault();if(sending)return;if(linkLoadController)linkLoadController.abort();const controller=new AbortController();linkLoadController=controller;const timeout=setTimeout(()=>controller.abort(),20000);const loadGeneration=++inspectGeneration;clearInspection();const status=urlImport.querySelector('#urlImportStatus'),button=urlImport.querySelector('button[type=submit]');button.disabled=true;try{const u=new URL(urlImport.querySelector('input').value.trim());if(u.protocol!=='https:'||u.username||u.password)throw Error('Usa una URL HTTPS sin credenciales.');status.textContent='Consultando enlace…';const r=await fetch(u.href,{credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal});if(!r.ok)throw Error('HTTP '+r.status);const reader=r.body.getReader();let total=0;const chunks=[];while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>8388608){await reader.cancel();throw Error('Archivo demasiado grande');}chunks.push(value);}if(loadGeneration!==inspectGeneration)return;const file=new File(chunks,'enlace.torrent',{type:'application/x-bittorrent'});const dt=new DataTransfer();dt.items.add(file);picker.files=dt.files;const reviewGeneration=inspectGeneration+1;await picker.onchange();if(reviewGeneration!==inspectGeneration||controller!==linkLoadController)return;status.textContent=output.querySelector('input[type=checkbox]')?'Enlace cargado. Selecciona los archivos.':'El enlace no devolvió un torrent válido.';}catch(err){if(loadGeneration===inspectGeneration)status.textContent='No se pudo cargar el enlace. El servidor puede bloquear solicitudes desde MovieHub (CORS). '+err.message;}finally{clearTimeout(timeout);if(linkLoadController===controller){linkLoadController=null;button.disabled=sending;}}};
 const remote=document.createElement('section');
-remote.innerHTML='<h3>Enviar a BitComet</h3><p>Destino: E:\\Peliculas · HP Desktop</p><button id="remoteSend" type="button">Enviar selección a mi PC</button><div class="import-receipt" id="remoteReceipt" hidden><strong id="remoteReceiptTitle"></strong><p id="remoteReceiptFiles"></p><p id="remoteStatus" role="status" aria-live="polite"></p><button id="remoteView" type="button" hidden>Ver en Descargas</button></div><details class="import-group"><summary>Solicitudes recientes</summary><button id="remoteRefresh" type="button">Actualizar solicitudes</button><div id="remoteJobs"></div></details>';
+remote.innerHTML='<h3>Enviar a BitComet</h3><p>Con el agente actualizado, se comprueba el NAS antes de iniciar una descarga.</p><p>Destino: E:\\Peliculas · HP Desktop</p><button id="remoteSend" type="button">Enviar selección a mi PC</button><div class="import-receipt" id="remoteReceipt" hidden><strong id="remoteReceiptTitle"></strong><p id="remoteReceiptFiles"></p><p id="remoteStatus" role="status" aria-live="polite"></p><button id="remoteView" type="button" hidden>Ver en Descargas</button><button id="nasRetry" type="button" hidden>Reintentar comprobación</button></div><details class="import-group"><summary>Solicitudes recientes</summary><button id="remoteRefresh" type="button">Actualizar solicitudes</button><div id="remoteJobs"></div></details>';
 info.after(remote);
 const remoteStatus=remote.querySelector('#remoteStatus'), remoteSend=remote.querySelector('#remoteSend'), receipt=remote.querySelector('#remoteReceipt'), receiptTitle=remote.querySelector('#remoteReceiptTitle'), receiptFiles=remote.querySelector('#remoteReceiptFiles'), remoteView=remote.querySelector('#remoteView');
+const nasRetry=remote.querySelector('#nasRetry');
 remoteSend.disabled=true;
-function showReceipt(title,status,files=''){receipt.hidden=false;receiptTitle.textContent=title;remoteStatus.textContent=status;receiptFiles.textContent=files;remoteView.hidden=true;}
+function showReceipt(title,status,files=''){receipt.hidden=false;receiptTitle.textContent=title;remoteStatus.textContent=status;receiptFiles.textContent=files;remoteView.hidden=true;nasRetry.hidden=true;}
 function updateReceipt(job){
  if(!lastSubmission||String(job.id)!==String(lastSubmission.id))return;
  const summary=lastSubmission.summary, state=job.status;
+ const nas=String(job.result||'').match(/^NAS_(DUPLICATE|COLLISION|VERSION|UNAVAILABLE|UNKNOWN):\s*(.*)$/s);
+ if(state==='review'&&nas){
+  const version=nas[1]==='VERSION'?nas[2].match(/^([0-9a-f]{64}) \| (.*)$/s):null;
+  lastSubmission.nasApproval=version?.[1]||null;
+  lastSubmission.nasMessage=version?.[2]||nas[2];
+  const retryable=!!version||nas[1]==='UNAVAILABLE';
+  showReceipt(nas[1]==='DUPLICATE'||nas[1]==='COLLISION'?'✓ Ya existe en el NAS':version?'Otra versión en el NAS':nas[1]==='UNAVAILABLE'?'NAS sin verificar':'Revisar título y año',lastSubmission.nasMessage+' · No se agregó ninguna tarea a BitComet.',summary);
+  nasRetry.hidden=!retryable||!lastSubmission.payload||sending;
+  nasRetry.textContent=version?'Confirmar descarga de otra versión':'Reintentar comprobación';
+  return;
+ }
  if(state==='done'){
   const id=String(job.result||'').match(/BitComet ID:\s*(\d+)/i)?.[1];
   const task=id&&rows.find(t=>String(t.task_id)===id);
@@ -119,7 +131,7 @@ function updateReceipt(job){
   showReceipt(complete||alreadyComplete?'✓ Descarga completada':downloading?'↓ Descargando en HP':stopped?'⚠ Agregada, pero detenida':started?'✓ Inicio automático confirmado':'✓ Agregada a BitComet', (job.result||'')+' · '+(complete||alreadyComplete?'Los archivos están completos.':downloading?'La descarga está en curso.':stopped?'La tarea no ha iniciado. Revisa el agente de HP o pulsa Reanudar en Descargas.':started?'BitComet inició la tarea. Consulta el progreso en Descargas.':'El agente no confirmó el inicio automático. Revisa el estado en Descargas.'),summary);
   remoteView.hidden=false;
  }else if(state==='review'||state==='error'||state==='failed'){showReceipt('Requiere revisión',job.result||'Consulta las solicitudes antes de volver a enviar.',summary);remoteView.hidden=!/BitComet ID:\s*\d+/i.test(job.result||'');}
- else showReceipt(state==='processing'?'Procesando en HP':'Solicitud recibida',state==='processing'?'El agente está agregando la tarea.':'Esperando que el agente confirme la recepción.',summary);
+ else showReceipt(state==='processing'?'Procesando en HP':'Solicitud recibida',state==='processing'?'Comprobando NAS antes de agregar la tarea.':'Esperando que el agente confirme la recepción.',summary);
 }
 remoteView.onclick=()=>{dash.querySelector('[data-view="downloads"]').click();dash.querySelector('#search').value='';refresh();};
 let queueRefreshSeq=0;
@@ -129,7 +141,7 @@ async function refreshQueue(){
  if(seq!==queueRefreshSeq||session?.user?.id!==activeSession?.user?.id)return;
  if(error){remote.querySelector('#remoteJobs').textContent='No se pudieron consultar las solicitudes: '+error.message;return;}
  const list=remote.querySelector('#remoteJobs');list.replaceChildren();
- for(const job of data||[]){const p=document.createElement('p'), count=typeof job.file_selection==='string'?[...job.file_selection].filter(n=>n==='1').length:null;p.textContent=new Date(job.created_at).toLocaleString('es-MX')+' · '+({pending:'En espera',processing:'Procesando',done:'Agregada a BitComet',review:'Requiere revisión'}[job.status]||job.status)+(job.result?' · '+job.result:'')+(count===null?'':' · '+count+' archivos solicitados');list.append(p);}
+ for(const job of data||[]){const p=document.createElement('p'), count=typeof job.file_selection==='string'?[...job.file_selection].filter(n=>n==='1').length:null;p.textContent=new Date(job.created_at).toLocaleString('es-MX')+' · '+({pending:'En espera',processing:'Procesando',done:'Agregada a BitComet',review:'Requiere revisión'}[job.status]||job.status)+(job.result?' · '+String(job.result).replace(/^NAS_VERSION: [0-9a-f]{64} \| /,'Otra versión en NAS: '):'')+(count===null?'':' · '+count+' archivos solicitados');list.append(p);}
  if(lastSubmission){let job=(data||[]).find(j=>String(j.id)===String(lastSubmission.id));if(!job){const result=await db.from('moviehub_queue').select('id,status,result').eq('id',lastSubmission.id).maybeSingle();if(seq!==queueRefreshSeq||session?.user?.id!==activeSession?.user?.id)return;if(!result.error)job=result.data;}if(job)updateReceipt(job);}
 }
 remote.querySelector('#remoteRefresh').onclick=refreshQueue;
@@ -140,18 +152,36 @@ remoteSend.onclick=async()=>{
  const file=inspectedFile,activeSession=session,summary=selectionText(snap)+' · '+snap.files.filter(f=>isVideo(f)||isSrt(f)).map(f=>f.name).join(' · ');
  lastSubmission=null;++queueRefreshSeq;sending=true;resetButton.disabled=true;picker.disabled=true;urlImport.querySelector('button[type=submit]').disabled=true;syncSelection();
  showReceipt('Enviando selección','Guardando la solicitud…',summary);
- try{const duplicates=await duplicateFor(snap);if(session?.user?.id!==activeSession?.user?.id)return;if(duplicates.length&&!confirm('Ya hay una versión con el mismo título, año y calidad:\n'+duplicates.join('\n')+'\n\n¿Enviar otra de todas formas?')){showReceipt('Envío cancelado','La selección se conservó.',summary);return;}
+ try{const duplicates=await duplicateFor(snap);if(session?.user?.id!==activeSession?.user?.id)return;if(duplicates.length&&!confirm('Ya hay un registro previo con el mismo título, año y calidad:\n'+duplicates.join('\n')+'\n\n¿Consultar el NAS antes de continuar?')){showReceipt('Envío cancelado','La selección se conservó.',summary);return;}
  const bytes=new Uint8Array(await file.arrayBuffer());let binary='';for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
  const payload=btoa(binary);if(payload.length>11000000)throw Error('Torrent demasiado grande para la cola.');
  if(session?.user?.id!==activeSession?.user?.id)return;
  const {data,error}=await db.from('moviehub_queue').insert({torrent_file:payload,file_selection:snap.mask}).select('id').single();if(error)throw error;if(session?.user?.id!==activeSession?.user?.id)return;
- lastSubmission={id:data.id,summary};resetImportDraft();
- showReceipt('✓ Solicitud recibida','Esperando confirmación de BitComet.',summary);receipt.scrollIntoView({block:'nearest',behavior:'smooth'});
+ lastSubmission={id:data.id,summary,payload,mask:snap.mask};resetImportDraft();
+ showReceipt('✓ Solicitud recibida','Esperando comprobación del NAS y confirmación de BitComet.',summary);receipt.scrollIntoView({block:'nearest',behavior:'smooth'});
  await refreshQueue();
  }catch(e){if(session?.user?.id===activeSession?.user?.id)showReceipt('No se pudo confirmar el envío',e.message+'. Consulta las solicitudes antes de reenviar.',summary);}
  finally{sending=false;resetButton.disabled=false;picker.disabled=false;urlImport.querySelector('button[type=submit]').disabled=false;if(inspectedFile)syncSelection();}
 };
 
+
+nasRetry.onclick=async()=>{
+ if(sending||!session||!lastSubmission?.payload)return;
+ const current=lastSubmission,activeSession=session;
+ if(current.nasApproval&&!confirm('El NAS ya contiene esta película:\n'+current.nasMessage+'\n\n¿Confirmas que deseas otra versión con archivos independientes?'))return;
+ sending=true;nasRetry.disabled=true;++queueRefreshSeq;
+ try{
+  const body={torrent_file:current.payload,file_selection:current.mask};
+  if(current.nasApproval)body.nas_approval=current.nasApproval;
+  const {data,error}=await db.from('moviehub_queue').insert(body).select('id').single();
+  if(error)throw error;
+  if(session?.user?.id!==activeSession?.user?.id||lastSubmission!==current)return;
+  lastSubmission={id:data.id,summary:current.summary,payload:current.payload,mask:current.mask};
+  showReceipt('Solicitud recibida','Volviendo a comprobar el NAS.',current.summary);
+  await refreshQueue();
+ }catch(err){if(lastSubmission===current){showReceipt('No se pudo reenviar',err.message,current.summary);nasRetry.hidden=false;}}
+ finally{sending=false;nasRetry.disabled=false;if(inspectedFile)syncSelection();}
+};
 
 let syncRows=new Map(),syncReady=false,syncOrphans=[];
 const syncFields='history_id,task_id,sync_status,files_total,files_verified,bytes_total,bytes_verified,checked_at';
@@ -469,4 +499,5 @@ setupPosterSettings();
 login.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,button=f.querySelector('button'),msg=login.querySelector('#message');button.disabled=true;msg.textContent='Conectando…';try{const {error}=await db.auth.signInWithPassword({email:f.querySelector('[type=email]').value,password:f.querySelector('[type=password]').value});if(error)throw error;f.querySelector('[type=password]').value='';msg.textContent=''}catch(e){msg.textContent=e.message}finally{button.disabled=false}};
 dash.querySelector('#refresh').onclick=refresh;dash.querySelector('#logout').onclick=async()=>{await db.auth.signOut()};db.auth.onAuthStateChange((event,s)=>setTimeout(()=>show(s),0));setInterval(refresh,15000);
 </script></body></html>
+
 

@@ -14,7 +14,7 @@ INACTIVE_PRIORITIES={'banned','skip','skipped','do not download',"don't download
 def canonical(name):
     return unicodedata.normalize('NFC',name.replace('\\','/')).casefold()
 
-def manifest(payload):
+def manifest(payload, with_root=False):
     raw=base64.b64decode(payload,validate=True)
     if not raw or len(raw)>8*1024*1024: raise ValueError('Metadatos fuera del límite')
     pos=0; info_span=None
@@ -51,7 +51,11 @@ def manifest(payload):
         names=[decode(info.get(b'name.utf-8',info.get(b'name')))]
     else:raise ValueError('No se puede verificar el formato de archivos')
     if not names or len(set(map(canonical,names)))!=len(names):raise ValueError('Archivos ambiguos')
-    return names, hashlib.sha1(raw[slice(*info_span)]).hexdigest()
+    infohash=hashlib.sha1(raw[slice(*info_span)]).hexdigest()
+    if with_root:
+        root=decode(info.get(b'name.utf-8',info.get(b'name'))) if isinstance(info.get(b'files'),list) else ''
+        return names,infohash,root
+    return names,infohash
 
 def selected_files(local,password,task):
     r=local.get(BASE+'/panel/task_detail',params={'id':task,'show':'files'},auth=('moviehub',password),timeout=15,allow_redirects=False)
@@ -76,15 +80,28 @@ class VerifiedResponse:
     def raise_for_status(self):return self.response.raise_for_status()
     def json(self):return self.data
 
-def add_verified(local,password,*args,**kwargs):
+class NasReviewResponse:
+    """No BitComet request occurred; preserve the existing queue status protocol."""
+    def __init__(self,kind,message):
+        self.kind=kind;self.message=message
+    def raise_for_status(self):return None
+    def json(self):
+        return dict(error_code='ok',moviehub_start_status='review',
+                    moviehub_start_result='NAS_'+self.kind.upper()+': '+self.message)
+
+def add_verified(local,password,*args,nas_approval=None,**kwargs):
     """Request native auto-start; only fall back for a verified newly added task."""
     body=kwargs.get('json')
     if not isinstance(body,dict) or body.get('start_later') is not True or not password:
         raise ValueError('No se puede verificar una tarea nueva')
-    names,infohash=manifest(body['torrent_file'])
+    names,infohash,root_name=manifest(body['torrent_file'],with_root=True)
     mask=body['file_selection']
     if not isinstance(mask,str) or len(mask)!=len(names) or set(mask)-{'0','1'} or '1' not in mask:
         raise ValueError('Selección de archivos inválida')
+    from moviehub_nas_guard import check
+    kind,message=check([name for name,bit in zip(names,mask) if bit=='1'],root_name,nas_approval)
+    if kind!='clear':
+        return NasReviewResponse(kind,message)
     wanted=Counter((canonical(name),bit=='1') for name,bit in zip(names,mask))
     before=task_inventory(local,password)
     if any(row.get("infohash","").lower()==infohash for row in before.values()):
@@ -158,3 +175,4 @@ def add_verified(local,password,*args,**kwargs):
 
 def queue_result(data):
     return data.get('moviehub_start_status','review'),data.get('moviehub_start_result','BitComet ID: '+str(data.get('task_id',''))+' · Inicio no verificado')
+
