@@ -1,0 +1,231 @@
+"""Conservative, source-aware subtitle QA. Heuristics catch anomalies, not meaning."""
+from collections import Counter
+import re
+import unicodedata
+
+class QualityError(ValueError):
+    pass
+
+def words(text):
+    text=re.sub(r'<[^>]*>', '', text)
+    text=''.join(c for c in unicodedata.normalize('NFKD',text.casefold()) if not unicodedata.combining(c))
+    return re.findall(r'[^\W_]+',text,re.UNICODE)
+
+def longest_run(tokens,n):
+    best=0
+    for i in range(len(tokens)-n+1):
+        chunk=tokens[i:i+n]
+        j=i+n
+        while tokens[j:j+n]==chunk:
+            j+=n
+        best=max(best,(j-i)//n)
+    return best
+
+ANNOTATION=re.compile(r'^(?:[\s?♫♪]*\[[^\]]+\][\s?♫♪]*)+$')
+GENERIC_QUESTIONS={'que es eso','que es esto','que pasa','que quieres','que quieres decir',
+                   'que','que me pasa','que haces'}
+QUESTION_WORDS={'what','why','where','how','who','when','which','whom','whose'}
+QUESTION_START=QUESTION_WORDS|{'is','are','am','was','were','do','does','did','can','could','will','would','shall','should','have','has','had','may','might','must'}
+def normalized(text):
+    return ' '.join(re.findall(r'[^\W_]+', ''.join(c for c in unicodedata.normalize('NFKD',text.casefold()) if not unicodedata.combining(c)), re.UNICODE))
+
+# Known sound labels are translated deterministically; other labels still go through QA.
+SOUNDS={
+    'ethereal music': 'música etérea',
+    'tense music': 'música de tensión',
+    'arrow swishes, a loud crash': 'una flecha silba y se oye un fuerte estruendo',
+    'demon roars': 'el demonio ruge',
+    'music intensifies': 'la música se intensifica',
+    'sword swishes': 'la espada silba',
+    'dramatic music': 'música dramática',
+    'trumpet blows': 'suena una trompeta',
+    'loud thud': 'golpe fuerte',
+    'elephant trumpets aggressively': 'el elefante barrita con fuerza',
+    'elephant trumpets': 'el elefante barrita',
+    'thunder rumbles': 'retumba el trueno',
+    'a loud thud': 'un golpe fuerte',
+    'somber music': 'música sombría',
+    'demons cry': 'los demonios gritan',
+    'musical instrument': 'instrumento musical',
+    'knife swishes': 'el cuchillo silba',
+    'intense music': 'música intensa',
+    'veena note plays': 'suena una nota de vina',
+    'demon screams': 'el demonio grita',
+    'music builds up': 'la música va en aumento',
+    'horse neighs': 'el caballo relincha',
+    'waves crash': 'rompen las olas',
+    'snake hisses': 'la serpiente sisea',
+    'bear growls': 'el oso gruñe',
+    'triumphant music': 'música triunfal',
+    'crackling': 'crepitar',
+    'rumbling': 'retumbo',
+    'epic music': 'música épica',
+    'wind wooshes': 'silba el viento',
+    'soldiers laugh': 'los soldados ríen',
+    'wood cracks': 'cruje la madera',
+    'music rises': 'la música aumenta',
+    'swords swish': 'las espadas silban',
+    'bell dongs': 'tañe una campana',
+    'glass shatters': 'se rompe el vidrio',
+    'stones crumble': 'las piedras se desmoronan',
+    'arrows swish': 'las flechas silban',
+    'ominous music': 'música amenazante',
+    'horses neigh': 'los caballos relinchan',
+    'music fades': 'la música se desvanece',
+    'stones clatter': 'las piedras chocan',
+    'sentimental music': 'música sentimental',
+    'majestic music': 'música majestuosa',
+    'subjects cheer': 'los súbditos vitorean',
+    'ceremonial music': 'música ceremonial',
+    'flesh squelches': 'sonido húmedo de carne',
+    'bells chime': 'repican las campanas',
+    'flames roar': 'rugido de las llamas',
+    'people scream': 'la gente grita',
+    'ornaments clink': 'tintinean los adornos',
+    'fire crackles': 'crepita el fuego',
+    'flames roar and crackle': 'las llamas rugen y crepitan',
+    'gurgling': 'gorgoteo',
+    'peaceful music': 'música tranquila',
+    'cheerful music': 'música alegre',
+    'conch blows': 'suena una caracola',
+    'chanting': 'cánticos',
+    'energetic music': 'música enérgica',
+    'arrow swishes': 'una flecha silba',
+    'lion roars softly': 'el león ruge suavemente',
+    'lion groans softly': 'el león gime suavemente',
+    'lion roars': 'el león ruge',
+    'bell chimes': 'repica una campana',
+    'arrow swishes, bell chimes': 'silba una flecha y repica una campana',
+    'smirks': 'sonríe con sorna',
+    'crickets chirp': 'cantan los grillos',
+    'eerie music': 'música inquietante',
+    'bats screech': 'chillan los murciélagos',
+    'clattering': 'estrépito',
+    'footsteps approach': 'se acercan unos pasos',
+    'bows creak': 'crujen los arcos',
+    'monkey coos': 'el mono emite sonidos suaves',
+    'bow creaks': 'cruje el arco',
+    'thud': 'golpe seco',
+    'roars': 'rugidos',
+    'wood creaks': 'cruje la madera',
+    'demon groans': 'el demonio gime',
+    'sword swishes, demon screams': 'la espada silba y el demonio grita',
+    'demon grunts': 'el demonio gruñe',
+    'gentle music': 'música suave',
+    'swords clash': 'entrechocan las espadas',
+    'anklets chime': 'tintinean las ajorcas',
+    'giggling': 'risitas',
+    'devotional music': 'música devocional',
+    'bell rings': 'suena una campana',
+    'comical music': 'música cómica',
+    'audience laughs': 'el público ríe',
+    'grunts': 'gruñidos',
+    'audience laughs hysterically': 'el público ríe a carcajadas',
+    'pants': 'jadeos',
+    'mysterious music': 'música misteriosa',
+    'thuds': 'golpes secos',
+    'audience cheers': 'el público vitorea',
+    'birds chirp': 'trinan los pájaros',
+    'playful music': 'música juguetona',
+    'song': 'canción',
+    'winds woosh': 'silba el viento',
+    'chanting continues': 'continúan los cánticos',
+    'ladies laugh': 'las mujeres ríen',
+    'indistinct chatter': 'conversaciones indistintas',
+    'people laughing': 'la gente ríe',
+    'tense music builds up': 'aumenta la música de tensión',
+    'sombre music': 'música sombría',
+    'metal clanks': 'chirrido metálico',
+    'tiger roars': 'el tigre ruge',
+    'drums beat': 'suenan los tambores',
+    'grunting': 'gruñidos',
+    'horn blows': 'suena un cuerno',
+    'soldiers grunt': 'los soldados gruñen',
+    'bells dong': 'tañen las campanas',
+    'celebratory music': 'música festiva',
+    'metals clank': 'entrechocan los metales',
+    'gulps': 'traga saliva',
+    'crowd cheers': 'la multitud vitorea',
+    'screams': 'gritos',
+    'weapons clank': 'entrechocan las armas',
+    'bones crack, Vidyutjeev grunts': 'crujen huesos y Vidyutjeev gruñe',
+    'crowd screams': 'la multitud grita',
+    'music swells': 'la música aumenta',
+    'animal grunts': 'gruñidos de un animal',
+    'grunts aggressively': 'gruñe con agresividad',
+    'romantic music': 'música romántica',
+    'door thuds': 'golpes en la puerta',
+    'screeches': 'chillidos',
+    'birds screech': 'chillan las aves',
+    'dramatic music continues': 'continúa la música dramática',
+    'wolves howl': 'aúllan los lobos',
+    'music builds': 'la música aumenta',
+    'demons grunt': 'los demonios gruñen',
+    'laughs': 'risas',
+    'blows': 'golpes',
+    'deer bleats': 'el ciervo bala',
+    'door screeches': 'la puerta chirría',
+    'wings flutter, birds screech': 'aleteo de alas y chillidos de aves',
+    'flesh squelches, Jatayu screeches': 'sonido húmedo de carne y chillidos de Jatayu',
+    'wings flutter': 'aleteo de alas',
+    'grunts, coughs': 'gruñidos y tos',
+    'sombre music continues': 'continúa la música sombría',
+}
+
+def known_annotation(source):
+    if not ANNOTATION.fullmatch(source.strip()): return None
+    labels=re.findall(r'\[([^\]]+)\]',source)
+    keys=[' '.join(s.casefold().split()) for s in labels]
+    if any(k not in SOUNDS for k in keys): return None
+    return '\n'.join('['+SOUNDS[k]+']' for k in keys)
+
+def reasons(source,target):
+    """Reasons for review. source=None is a weaker standalone check."""
+    if not isinstance(target,str) or not target.strip() or re.search(r'\n[ \t]*\n',target):
+        return ['invalid_text']
+    tw=words(target)
+    sw=words(source or '')
+    flags=[]
+    target_len=len(target.strip())
+    if target_len>500 or (source is not None and target_len>max(110,3*len(source)+20)):
+        flags.append('length')
+    if len(tw)>=8:
+        for n in range(1,5):
+            tr=longest_run(tw,n)
+            sr=longest_run(sw,n)
+            if tr>=4 and tr>sr+1 and tr*n>=6:
+                flags.append('repetition')
+                break
+        for count in Counter(tw).values():
+            if count>=8 and count>=len(tw)*.45 and count>max(Counter(sw).values(),default=0)+2:
+                if 'repetition' not in flags: flags.append('repetition')
+                break
+    if source is not None:
+        if ANNOTATION.fullmatch(source.strip()):
+            if not ANNOTATION.fullmatch(target.strip()):
+                flags.append('annotation_lost')
+            if '?' in target and '?' not in source:
+                flags.append('invented_question')
+            # A known label is best handled directly on future jobs; an old
+            # bracketed paraphrase may be valid, so don't require exact wording.
+        if len(sw)<=5 and len(source)<=45:
+            allowed_questions=source.count('?')
+            if sw and sw[0] in QUESTION_START: allowed_questions=max(1,allowed_questions)
+            if target.count('?')>allowed_questions:
+                flags.append('extra_question')
+            if normalized(target) in GENERIC_QUESTIONS and not QUESTION_WORDS.intersection(sw):
+                flags.append('generic_question')
+            if len(tw)>max(8,len(sw)*3+2):
+                flags.append('short_expansion')
+            for n in range(1,5):
+                if longest_run(tw,n)>=2 and longest_run(tw,n)>longest_run(sw,n) and n*longest_run(tw,n)==len(tw):
+                    flags.append('duplicated_short_cue')
+                    break
+    return list(dict.fromkeys(flags))
+
+def validate_pairs(original,translated):
+    if len(original)!=len(translated): raise QualityError('Subtitle cue count mismatch')
+    for source,target in zip(original,translated):
+        if source[:2]!=target[:2]: raise QualityError('Subtitle timing mismatch')
+        flags=reasons(source[2],target[2])
+        if flags: raise QualityError('Subtitle quality review: cue '+str(source[0])+': '+', '.join(flags))
