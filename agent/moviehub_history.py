@@ -130,7 +130,7 @@ class History:
                             size_kind=old.get('size_kind') or 'video',added_at=old.get('added_at'),
                             completed_at=old.get('completed_at'),processed_at=stamp,
                             recorded_at=old.get('recorded_at') or stamp,
-                            source=old.get('source') or 'receipt',subtitle_status='replaced',
+                            source=old.get('source') or 'receipt',subtitle_status=('spanish' if data.get('subtitle_status')=='spanish' else 'replaced'),
                             subtitle_done=count,subtitle_total=count)
                 self.save(record,h,marker)
             except (OSError,ValueError,KeyError,TypeError,OverflowError):
