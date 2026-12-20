@@ -1,6 +1,6 @@
 param([Parameter(Mandatory=$true)][ValidateSet('HP','Dell')][string]$Role)
 $ErrorActionPreference = 'Stop'
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/601be42a61204e38b95cd29f6a9803ecbac932d1/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/dde06bbcda318800e0ce91bc303690cdca4e701c/agent/'
 if ($Role -eq 'HP') {
     $root = Join-Path $env:USERPROFILE 'OneDrive\Escritorio\DEV\MovieHub'
     $taskName = 'MovieHub Agent'
@@ -11,7 +11,7 @@ if ($Role -eq 'HP') {
         'subtitle_quality.py' = 'db32760b7334b501792583297415501e12698d74fc2bd7660ff7d44e9c381cc7'
         'audit_subtitles.py' = '03198d0fadb935ca9b2cdeebfb17a98c48a598023896447a1de520b6c62cbdc3'
         'test_subtitle_quality.py' = '1c45fe004d39d7ae2fd61ca1aa3494aef9d3ec5c99cc99364c6b5bfb7047beef'
-        'subtitle_translate.py' = '0b5efca0b15d3d862db5b7506b4142c73687cf5ae5b4f14ef7f338fd588231df'
+        'subtitle_translate.py' = '73035a7f305c54914000ffb725831baacb88af2facecf470b6434b668b37c505'
         'subtitle_job.py' = '757e7b2f5056e6bb0c27931534008ab46c4ffcf1bae08c448be9c2643ac287cb'
         'subtitle_worker.py' = '769890d8d031ee72458a1a47df1438e16fb40131011829efac60426ef4227407'
         'moviehub_history.py' = 'c65cee8e101925a03b8407e3929e7e7ee4ddb060e2094427c1460e901810c895'
@@ -24,7 +24,7 @@ if ($Role -eq 'HP') {
     $signature = 'translator_server\.py(?:"|\s|$)'
     $python = Join-Path $root '.venv\Scripts\python.exe'
     $files = @{
-        'translator_server.py' = '04f4989096e8d3f2dc7c756bb572e679396eccb126e278c27300cae6ce6aa93e'
+        'translator_server.py' = '91bad286cad353a356e3a89bc22bdd9908d0d4bead7eca626ad271694994edf6'
     }
 }
 $task = Get-ScheduledTask -TaskName $taskName
