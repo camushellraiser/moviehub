@@ -8,7 +8,8 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from bitcomet_details import ROOT, completed_details, completed_files, retire_only
-from subtitle_job import process, decode_srt, prepare_replacement, finish_replacement, atomic
+from subtitle_job import process, decode_srt, prepare_language_pair, finish_language_pair, atomic
+from subtitle_quality import QualityError
 import requests
 
 def name_hint(path):
@@ -158,16 +159,25 @@ class SubtitleWorker:
             data=json.loads(journal.read_text(encoding='utf-8'))
             task=data['task']
             total=data['total']
+            if data.get('mode')!='language_pair':
+                self.report(task,'replacement_review',total,total)
+                self.journal_retry[journal]=float('inf')
+                return
             self.report(task,'finalizing',total,total)
             with requests.Session() as local:
                 local.trust_env=False
-                finish_replacement(journal,ROOT,lambda task,infohash,folder,allow_remove:
+                finish_language_pair(journal,ROOT,lambda task,infohash,folder,allow_remove:
                                    retire_only(local,self.password,task,infohash,folder,allow_remove))
-            self.report(task,'replaced',total,total)
+            self.report(task,data['subtitle_status'],total,total)
             self.clear_resume(task)
             self.journal_retry.pop(journal,None)
             self.seen.add(task)
             logging.info('Subtitle replacement complete; original backed up and task retired')
+        except QualityError:
+            if task: self.report(task,'error',0,total)
+            self.journal_retry[journal]=float('inf')
+            if task: self.seen.add(task)
+            logging.exception('Subtitle quality failed; originals retained')
         except Exception:
             if task: self.report(task,'replacement_waiting',total,total)
             self.journal_retry[journal]=time.monotonic()+300
@@ -208,28 +218,36 @@ class SubtitleWorker:
                 self.clear_resume(task)
                 return
             source,language,count=selected
+            english=None
             if language=='es':
-                self.report(task,'spanish',count,count)
-                self.clear_resume(task)
-                return
-            # Keep new translated SRTs outside the synchronized media folder
-            # until the original can be atomically replaced.
-            target=video.with_suffix('.es-MX.srt')
-            other_srt=any(p.is_file() and p.suffix.lower()=='.srt' and p.resolve() not in (source,target)
-                          for p in details['folder'].rglob('*'))
-            staged=None
-            if not target.exists() and not other_srt:
+                # Preserve a verified English companion if selected/downloaded.
+                english_candidates=[]
+                for candidate in subs:
+                    if candidate==source: continue
+                    try:
+                        blocks=decode_srt(candidate.read_bytes())
+                        if subtitle_language(blocks)=='en':
+                            english_candidates.append((name_hint(candidate)[2],candidate.parent!=video.parent,-len(blocks),str(candidate),candidate))
+                    except (OSError,ValueError,UnicodeError):
+                        continue
+                if english_candidates: english=min(english_candidates)[-1]
+                spanish=source
+            else:
+                english=source
                 key=hashlib.sha256((str(source)+':'+hashlib.sha256(source.read_bytes()).hexdigest()).encode()).hexdigest()
-                staged=self.state/'staged'/(key+'.srt')
-            self.mark_resume(task,details['infohash'])
-            process(video,source,self.state,False,
-                    lambda status,done,total:self.report(task,status,done,total),
-                    allowed_root=details['folder'],output_path=staged)
+                spanish=self.state/'staged'/(key+'.srt')
+                self.mark_resume(task,details['infohash'])
+                process(video,source,self.state,False,
+                        lambda status,done,total:self.report(task,status,done,total),
+                        allowed_root=details['folder'],output_path=spanish)
             try:
-                journal=prepare_replacement(video,source,details['folder'],ROOT,self.state,task,details['infohash'],subtitle_language,staged=staged)
+                journal=prepare_language_pair(video,english,spanish,details['folder'],ROOT,self.state,
+                    task,details['infohash'],subtitle_language,generated=(language=='en'))
+            except QualityError:
+                raise
             except Exception:
                 self.report(task,'replacement_review',count,count)
-                logging.exception('Translation retained; replacement requires review')
+                logging.exception('Subtitle pair retained; requires review')
                 return
             self.clear_resume(task)
             self.safe_finalize(journal)
