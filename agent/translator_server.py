@@ -24,12 +24,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=65536: return self.reply(400,{})
-            lines=json.loads(self.rfile.read(n))['lines']
+            payload=json.loads(self.rfile.read(n))
+            lines=payload['lines']
+            retry=payload.get('retry',False) is True
             if not isinstance(lines,list) or not 1<=len(lines)<=32 or any(not isinstance(s,str) or not 0<len(s)<=2000 for s in lines): return self.reply(400,{})
             with lock:
                 src=[tok.convert_ids_to_tokens(tok.encode(s)) for s in lines]
                 if any(len(s)>512 for s in src): return self.reply(400,{})
-                out=engine.translate_batch(src,target_prefix=[['spa_Latn'] for s in src],beam_size=1,max_batch_size=16,max_decoding_length=256)
+                out=engine.translate_batch(src,target_prefix=[['spa_Latn'] for s in src],beam_size=3 if retry else 1,max_batch_size=16,max_decoding_length=256)
                 result=[tok.decode(tok.convert_tokens_to_ids(r.hypotheses[0]),skip_special_tokens=True) for r in out]
             return self.reply(200,{'translations':result})
         except Exception:
