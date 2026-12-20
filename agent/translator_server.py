@@ -31,7 +31,7 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 src=[tok.convert_ids_to_tokens(tok.encode(s)) for s in lines]
                 if any(len(s)>512 for s in src): return self.reply(400,{})
-                out=engine.translate_batch(src,target_prefix=[['spa_Latn'] for s in src],beam_size=3 if retry else 1,max_batch_size=16,max_decoding_length=256)
+                out=engine.translate_batch(src,target_prefix=[['spa_Latn'] for s in src],beam_size=5 if retry else 3,max_batch_size=16,max_decoding_length=256)
                 result=[tok.decode(tok.convert_tokens_to_ids(r.hypotheses[0]),skip_special_tokens=True) for r in out]
             return self.reply(200,{'translations':result})
         except Exception:
