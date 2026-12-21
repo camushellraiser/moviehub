@@ -45,22 +45,47 @@ def _translate_once(batch, retry=False):
     if len(result)!=len(batch) or any(not x.strip() or re.search(r'\n\s*\n',x) for x in result): raise ValueError('Invalid translation')
     return result
 
+class BatchQualityError(QualityError):
+    """Only accepted lines are retained; rejected lines are explicitly missing."""
+    def __init__(self, results, issues):
+        self.results=list(results)
+        self.issues=dict(issues)
+        summary='; '.join(str(i+1)+': '+','.join(flags) for i,flags in sorted(issues.items()))
+        super().__init__('Translation quality review required: '+summary)
+
 def translate(batch):
-    # Translate only unknown labels/dialogue. Retry suspicious cues individually
-    # with alternate decoding. Never return a failed cue to the checkpoint.
+    # Translate a batch first. For suspicious outputs, try individual decoding
+    # in both modes. A failed cue never prevents the remaining cues being checked.
     result=[known_annotation(line) for line in batch]
     pending=[i for i,v in enumerate(result) if v is None]
     if pending:
-        translated=_translate_once([batch[i] for i in pending])
-        for i,t in zip(pending,translated): result[i]=t
+        try:
+            translated=_translate_once([batch[i] for i in pending])
+            for i,t in zip(pending,translated): result[i]=t
+        except ValueError:
+            # A malformed output for one batch must not lose every cue.
+            # Connection/timeouts are not caught here.
+            pass
+    issues={}
     for i,(source,target) in enumerate(zip(batch,result)):
         flags=reasons(source,target)
-        if flags:
-            replacement=_translate_once([source],retry=True)[0]
+        if not flags:
+            continue
+        for retry in (True,False):
+            try:
+                replacement=_translate_once([source],retry=retry)[0]
+            except ValueError:
+                flags=['invalid_model_reply']
+                continue
             flags=reasons(source,replacement)
-            if flags:
-                raise QualityError('Translation quality review required: '+', '.join(flags))
-            result[i]=replacement
+            if not flags:
+                result[i]=replacement
+                break
+        if flags:
+            issues[i]=flags
+            result[i]=None
+    if issues:
+        raise BatchQualityError(result,issues)
     return result
 
 def main():

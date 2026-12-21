@@ -2,8 +2,8 @@
 Keeps originals outside the media library; never touches video files."""
 import argparse, hashlib, json, os, tempfile, re
 from pathlib import Path
-from subtitle_translate import parse, translate
-from subtitle_quality import reasons, validate_pairs
+from subtitle_translate import parse, translate, BatchQualityError
+from subtitle_quality import reasons, validate_pairs, QualityError
 
 def atomic(path, data):
     fd,name=tempfile.mkstemp(prefix='.'+path.name+'.',suffix='.tmp',dir=path.parent)
@@ -61,20 +61,107 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
     state.mkdir(parents=True,exist_ok=True)
     key=hashlib.sha256(str(source).encode()).hexdigest()
     checkpoint=state/(key+'.json')
+    review_path=state/'quality-review'/(key+'.json')
+    corrections_path=state/'quality-corrections'/(key+'.json')
     saved=json.loads(checkpoint.read_text(encoding='utf-8')) if checkpoint.exists() else {}
-    done=saved.get('translated',[]) if saved.get('digest')==digest else []
-    if len(done)>len(original) or any(not isinstance(t,str) or not t.strip() for t in done): raise ValueError('Invalid checkpoint')
-    # Recheck older checkpoints before use; retranslate from the first suspect cue.
-    bad=next((i for i,t in enumerate(done) if reasons(original[i][2],t)),None)
-    if bad is not None:
-        done=done[:bad]
-        atomic(checkpoint,json.dumps(dict(digest=digest,translated=done),ensure_ascii=False))
-    report('translating',len(done),len(original))
-    for i in range(len(done),len(original),12):
-        done.extend(translate([b[2] for b in original[i:i+12]]))
-        atomic(checkpoint,json.dumps(dict(digest=digest,translated=done),ensure_ascii=False))
-        report('translating',len(done),len(original))
-        print(f'Traduciendo: {len(done)}/{len(original)}',flush=True)
+    sparse=saved.get('version')==2 and saved.get('digest')==digest
+    previous=saved.get('slots',saved.get('translated',[])) if sparse else (saved.get('translated',[]) if saved.get('digest')==digest else [])
+    if not isinstance(previous,list) or len(previous)>len(original):
+        raise ValueError('Invalid checkpoint')
+    if sparse and len(previous)!=len(original):
+        raise ValueError('Invalid sparse checkpoint')
+    if any(t is not None and (not isinstance(t,str) or not t.strip()) for t in previous):
+        raise ValueError('Invalid checkpoint')
+    if not sparse and any(t is None for t in previous):
+        raise ValueError('Invalid legacy checkpoint')
+
+    # Migrate a legacy contiguous checkpoint without losing accepted dialogue.
+    # Version 2 keeps one slot per original cue: None is deliberately unresolved.
+    done=list(previous)+[None]*(len(original)-len(previous))
+    issues={}
+    for i,t in enumerate(done):
+        if t is None:
+            continue
+        flags=reasons(original[i][2],t)
+        if flags:
+            done[i]=None
+            issues[i]=flags
+    # Optional operator-reviewed fixes are bound to the exact English source
+    # digest and cue position/text. They still pass the same validator, and
+    # they can only fill missing slots, never replace accepted translations.
+    if corrections_path.is_file():
+        fixes=json.loads(corrections_path.read_text(encoding='utf-8-sig'))
+        if not isinstance(fixes,dict) or fixes.get('digest')!=digest or not isinstance(fixes.get('cues'),list):
+            raise ValueError('Subtitle corrections do not match the original source')
+        indexes=set()
+        for fix in fixes['cues']:
+            if not isinstance(fix,dict) or type(fix.get('index')) is not int:
+                raise ValueError('Invalid reviewed cue')
+            i=fix['index']-1
+            if i in indexes or not 0<=i<len(original) or fix.get('source')!=original[i][2]:
+                raise ValueError('Reviewed cue does not match the original')
+            indexes.add(i)
+            if done[i] is not None:
+                continue
+            text=fix.get('translation')
+            flags=reasons(original[i][2],text)
+            if not flags:
+                done[i]=text
+                issues.pop(i,None)
+            else:
+                issues[i]=flags
+    def save_progress():
+        prefix=next((i for i,t in enumerate(done) if t is None),len(done))
+        # Retain the contiguous prefix for safe rollback to a legacy agent.
+        atomic(checkpoint,json.dumps(dict(version=2,digest=digest,translated=done[:prefix],slots=done,
+            review={str(i):flags for i,flags in issues.items()}),ensure_ascii=False))
+    def progress():
+        return sum(t is not None for t in done)
+
+    # Retry only missing cues, including flagged cues from earlier versions.
+    # Network/IO failures still stop normally, preserving the last checkpoint.
+    missing=[i for i,t in enumerate(done) if t is None]
+    save_progress()
+    report('translating',progress(),len(original))
+    for offset in range(0,len(missing),12):
+        indexes=missing[offset:offset+12]
+        batch=[original[i][2] for i in indexes]
+        try:
+            candidates=translate(batch)
+            rejected={}
+        except BatchQualityError as exc:
+            candidates=exc.results
+            rejected=exc.issues
+        if not isinstance(candidates,list) or len(candidates)!=len(indexes):
+            raise QualityError('Translation batch count mismatch')
+        for j,(i,t) in enumerate(zip(indexes,candidates)):
+            # Independent validation here protects against malformed/mocked
+            # batch results as well as previously accepted candidates.
+            flags=rejected.get(j) or reasons(original[i][2],t)
+            if flags:
+                done[i]=None
+                issues[i]=flags
+            else:
+                done[i]=t
+                issues.pop(i,None)
+        save_progress()
+        report('translating',progress(),len(original))
+        print(f'Traduciendo: {progress()}/{len(original)} · revision: {len(issues)}',flush=True)
+    unresolved=[i for i,t in enumerate(done) if t is None]
+    if unresolved:
+        review_path.parent.mkdir(parents=True,exist_ok=True)
+        atomic(review_path,json.dumps(dict(digest=digest,checkpoint=key,
+            source_name=source.name,total=len(original),accepted=progress(),
+            cues=[dict(index=i+1,cue=original[i][0],timing=original[i][1],
+                       source=original[i][2],reasons=issues.get(i,['unresolved']))
+                  for i in unresolved]),ensure_ascii=False,indent=2))
+        detail='; '.join(str(original[i][0])+': '+','.join(issues.get(i,['unresolved'])) for i in unresolved[:20])
+        message=f'Revision de subtitulos: {len(unresolved)} de {len(original)} dialogos. {detail}'
+        # The console always shows the reason even when logging uses a file.
+        print(message,flush=True)
+        print('Informe de revision:',review_path,flush=True)
+        report('error',progress(),len(original))
+        raise QualityError(message)
     output='\n\n'.join('\n'.join((b[0],b[1],t)) for b,t in zip(original,done))+'\n'
     if [b[:2] for b in parse(output)]!=[b[:2] for b in original] or hashlib.sha256(source.read_bytes()).hexdigest()!=digest:
         raise ValueError('Validation failed or source changed')
@@ -103,6 +190,7 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
         print('Original archivado fuera de la biblioteca:',backup)
     report('ready',len(original),len(original))
     checkpoint.unlink(missing_ok=True)
+    review_path.unlink(missing_ok=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
