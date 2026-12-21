@@ -7,11 +7,11 @@ $python = (Get-Command python.exe -ErrorAction Stop).Source
 if (!(Test-Path -LiteralPath $entry -PathType Leaf) -or $task.Actions.Arguments -notlike '*moviehub_agent_v14.py*') {
     throw 'No se encontro la instalacion esperada de HP. No se cambio nada.'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/02b1e3485a12d1027f649a9f74e970343d25e314/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/cf9311e5ba92b03fa05c4cc807f2b6785c945a3f/agent/'
 $files = @{
     'subtitle_translate.py' = '28f3bf7971dec452ed4acb4b95c592ed5090ecd3bf6d14edd691f00e0bff4bd7'
     'subtitle_job.py' = '9d472d74e1a6bcecc8de50e6f213358a67e06b6db53b4fc8e37b377306628dca'
-    'test_subtitle_quality.py' = 'aca755a53e6e167f767648fd52d2fb7cbfb08cf0d0a0a8493cfb7eeddfad4c95'
+    'test_subtitle_quality.py' = '007d3c8ca26ced79a9bc69743f763ab7900f869b7cfe1572609049c40cc34bfd'
 }
 $dependencies = @{
     'subtitle_quality.py' = 'db32760b7334b501792583297415501e12698d74fc2bd7660ff7d44e9c381cc7'
@@ -38,7 +38,7 @@ try {
     }
     Push-Location $stage
     try {
-        & $python -m unittest test_subtitle_quality.py
+        & $python -X utf8 -m unittest test_subtitle_quality.py
         if ($LASTEXITCODE -ne 0) { throw 'Las pruebas fallaron. No se cambio nada.' }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Path $backup | Out-Null
