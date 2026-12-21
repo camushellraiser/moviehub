@@ -150,7 +150,7 @@ class SubtitleWorker:
                 self.quality_retries[task]=attempt+1
                 self.retry_at[task]=time.monotonic()+60*(attempt+1)
                 self.seen.discard(task)
-                self.report(task,'waiting',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
+                self.report(task,'queued_retry',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
                 logging.warning('Subtitle QA recovery retry %d/2 scheduled',attempt+1)
             else:
                 self.report(task,'error',previous.get('subtitle_done',0),previous.get('subtitle_total',0))

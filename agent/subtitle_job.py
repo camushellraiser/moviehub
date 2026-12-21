@@ -127,6 +127,7 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
     for offset in range(0,len(missing),12):
         indexes=missing[offset:offset+12]
         batch=[original[i][2] for i in indexes]
+        transport_error=None
         try:
             candidates=translate(batch)
             rejected={}
@@ -135,6 +136,7 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
             candidates=exc.results
             rejected=exc.issues
             rejected_text=exc.rejected_candidates
+            transport_error=exc.transport_error
         if not isinstance(candidates,list) or len(candidates)!=len(indexes):
             raise QualityError('Translation batch count mismatch')
         for j,(i,t) in enumerate(zip(indexes,candidates)):
@@ -152,6 +154,10 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
         save_progress()
         report('translating',progress(),len(original))
         print(f'Traduciendo: {progress()}/{len(original)} · revision: {len(issues)}',flush=True)
+        if transport_error is not None:
+            # Keep independent-engine successes even during an outage, then
+            # let the worker apply its normal service retry policy.
+            raise transport_error
     unresolved=[i for i,t in enumerate(done) if t is None]
     if unresolved:
         review_path.parent.mkdir(parents=True,exist_ok=True)

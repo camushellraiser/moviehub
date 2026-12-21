@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 from subtitle_quality import QualityError, reasons, known_annotation, validate_pairs
+from subtitle_fallback import candidates as fallback_candidates
 
 TIMING = re.compile(r'^\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}.*$')
 def parse(text):
@@ -90,19 +91,27 @@ def deterministic_cue(source):
     return None
 
 
+class PrimaryUnavailable(RuntimeError):
+    def __init__(self,original):
+        self.original=original
+        super().__init__('Primary translator unavailable')
+
 _engine=None
 def _translate_once(batch, retry=False):
     global _engine
     import keyring, requests
     token=keyring.get_password('MovieHub Agent AL','translator_token')
     if token:
-        with requests.Session() as session:
-            session.trust_env=False
-            r=session.post('http://192.168.1.107:8765/translate',headers={'Authorization':'Bearer '+token},json={'lines':batch,'retry':retry},timeout=60)
-            r.raise_for_status()
-            result=r.json()['translations']
-            if not isinstance(result,list) or len(result)!=len(batch) or any(not isinstance(x,str) or not x.strip() or re.search(r'\n\s*\n',x) for x in result): raise ValueError('Invalid remote translation')
-            return result
+        try:
+            with requests.Session() as session:
+                session.trust_env=False
+                r=session.post('http://192.168.1.107:8765/translate',headers={'Authorization':'Bearer '+token},json={'lines':batch,'retry':retry},timeout=60)
+                r.raise_for_status()
+                result=r.json()['translations']
+                if not isinstance(result,list) or len(result)!=len(batch) or any(not isinstance(x,str) or not x.strip() or re.search(r'\n\s*\n',x) for x in result): raise ValueError('Invalid remote translation')
+                return result
+        except (requests.ConnectionError,requests.Timeout,requests.HTTPError) as exc:
+            raise PrimaryUnavailable(exc) from exc
     import torch
     from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
     if _engine is None:
@@ -146,10 +155,11 @@ def _recover_segments(source):
 
 class BatchQualityError(QualityError):
     """Only accepted lines are retained; rejected lines are explicitly missing."""
-    def __init__(self, results, issues, rejected_candidates=None):
+    def __init__(self, results, issues, rejected_candidates=None, transport_error=None):
         self.results=list(results)
         self.issues=dict(issues)
         self.rejected_candidates=dict(rejected_candidates or {})
+        self.transport_error=transport_error
         summary='; '.join(str(i+1)+': '+','.join(flags) for i,flags in sorted(issues.items()))
         super().__init__('Translation quality review required: '+summary)
 
@@ -158,13 +168,15 @@ def translate(batch):
     # in both modes. A failed cue never prevents the remaining cues being checked.
     result=[deterministic_cue(line) for line in batch]
     pending=[i for i,v in enumerate(result) if v is None]
+    outage=None
     if pending:
         try:
             translated=_translate_once([batch[i] for i in pending])
             for i,t in zip(pending,translated): result[i]=t
+        except PrimaryUnavailable as exc:
+            outage=exc.original
         except ValueError:
             # A malformed output for one batch must not lose every cue.
-            # Connection/timeouts are not caught here.
             pass
     issues={}
     rejected_candidates={}
@@ -173,9 +185,12 @@ def translate(batch):
         if not flags:
             continue
         last_candidate=target
-        for retry in (True,False):
+        for retry in (() if outage is not None else (True,False)):
             try:
                 replacement=_translate_once([source],retry=retry)[0]
+            except PrimaryUnavailable as exc:
+                outage=exc.original
+                break
             except ValueError:
                 flags=['invalid_model_reply']
                 continue
@@ -185,16 +200,39 @@ def translate(batch):
                 result[i]=replacement
                 break
         if flags:
-            segmented=_recover_segments(source)
+            segmented=None
+            if outage is None:
+                try:
+                    segmented=_recover_segments(source)
+                except PrimaryUnavailable as exc:
+                    outage=exc.original
             if segmented is not None:
                 result[i]=segmented
                 continue
-            issues[i]=flags
+            issues[i]=flags if outage is None else list(dict.fromkeys(flags+['primary_unavailable']))
             if isinstance(last_candidate,str):
                 rejected_candidates[i]=last_candidate[:500]
             result[i]=None
     if issues:
-        raise BatchQualityError(result,issues,rejected_candidates)
+        # One independent local inference for the entire rejected subset, not
+        # a per-dialogue subprocess. Ranked alternatives still pass source QA.
+        indexes=sorted(issues)
+        alternate=fallback_candidates([batch[i] for i in indexes])
+        if alternate is not None and len(alternate)==len(indexes):
+            recovered=0
+            for i,choices in zip(indexes,alternate):
+                for candidate in choices:
+                    if not reasons(batch[i],candidate):
+                        result[i]=candidate
+                        issues.pop(i,None)
+                        rejected_candidates.pop(i,None)
+                        recovered+=1
+                        break
+                else:
+                    if choices: rejected_candidates[i]=choices[0][:500]
+            print(f'Respaldo Marian: {recovered}/{len(indexes)} dialogos recuperados',flush=True)
+    if issues:
+        raise BatchQualityError(result,issues,rejected_candidates,transport_error=outage)
     return result
 
 def main():

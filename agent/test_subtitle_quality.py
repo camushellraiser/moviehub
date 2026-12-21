@@ -13,6 +13,11 @@ def srt(text): return ('1\n00:00:01,000 --> 00:00:03,000\n'+text+'\n').encode()
 def identify(blocks): return 'en' if blocks[0][2]=='Hello!' else 'es'
 
 class Tests(unittest.TestCase):
+    def setUp(self):
+        patcher=patch.object(subtitle_translate,'fallback_candidates',return_value=None)
+        self.fallback_mock=patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_repetition(self):
         self.assertIn('repetition',reasons('Anna!','Anna, '*100))
         self.assertFalse(reasons('Go! Go! Go!','¡Vamos! ¡Vamos! ¡Vamos!'))
@@ -269,7 +274,7 @@ class Tests(unittest.TestCase):
                     worker.safe_run('1')
                     if i<2:
                         self.assertNotIn('1',worker.seen)
-                        self.assertEqual(worker.progress['1']['subtitle_status'],'waiting')
+                        self.assertEqual(worker.progress['1']['subtitle_status'],'queued_retry')
                     else:
                         self.assertIn('1',worker.seen)
                         self.assertEqual(worker.progress['1']['subtitle_status'],'error')
@@ -277,5 +282,79 @@ class Tests(unittest.TestCase):
                 self.assertEqual(worker.progress['1']['subtitle_done'],29)
         finally:
             worker.pool.shutdown()
+
+
+    def test_independent_fallback_recovers_rejected_only(self):
+        sources=['Hello!','The train is late.','Do you remember me?','Thank you.']
+        self.fallback_mock.return_value=[
+            ['¿Qué es eso?', 'El tren se retrasó.'],
+            ['¿Te acuerdas de mí? ¿Te acuerdas de mí?', '¿Te acuerdas de mí?']
+        ]
+        with patch.object(subtitle_translate,'_translate_once',side_effect=[
+            ['¿Qué es eso?','¿Qué es eso?'],
+            ['¿Qué es eso?'],['¿Qué es eso?'],
+            ['¿Qué es eso?'],['¿Qué es eso?']
+        ]):
+            result=subtitle_translate.translate(sources)
+        self.assertEqual(result,['¡Hola!','El tren se retrasó.','¿Te acuerdas de mí?','Gracias.'])
+        self.fallback_mock.assert_called_once_with(sources[1:3])
+
+    def test_fallback_never_bypasses_quality_gate(self):
+        self.fallback_mock.return_value=[['¿Qué es eso?','palabra '*100]]
+        with patch.object(subtitle_translate,'_translate_once',return_value=['¿Qué es eso?']):
+            with self.assertRaises(subtitle_translate.BatchQualityError) as ctx:
+                subtitle_translate.translate(['A quiet word.'])
+        self.assertEqual(ctx.exception.results,[None])
+
+    def test_fallback_client_uninstalled_or_bad_reply(self):
+        import subtitle_fallback
+        import subprocess
+        with patch.object(subtitle_fallback,'installed',return_value=False),patch.object(subprocess,'run') as runner:
+            self.assertIsNone(subtitle_fallback.candidates(['Hi.']))
+            runner.assert_not_called()
+        with patch.object(subtitle_fallback,'installed',return_value=True),patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],0,stdout='oops')):
+            self.assertIsNone(subtitle_fallback.candidates(['Hi.']))
+
+    def test_fallback_resumes_sparse_checkpoint(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); video=root/'film.mp4'; video.write_bytes(b'video')
+            source=root/'English.eng.srt'; state=root/'state'; state.mkdir()
+            a=[(str(i+1),f'00:00:{i:02d},000 --> 00:00:{i:02d},900',
+                'The train is late.' if i==4 else 'Hello!') for i in range(10)]
+            source.write_text('\n\n'.join('\n'.join(x) for x in a)+'\n',encoding='utf-8')
+            original=source.read_bytes()
+            ck=state/(hashlib.sha256(str(source.resolve()).encode()).hexdigest()+'.json')
+            slots=['¡Hola!']*10; slots[4]=None
+            ck.write_text(json.dumps(dict(version=2,digest=hashlib.sha256(original).hexdigest(),translated=slots[:4],slots=slots,review={})),encoding='utf-8')
+            self.fallback_mock.return_value=[['El tren viene tarde.']]
+            with patch.object(subtitle_translate,'_translate_once',return_value=['¿Qué es eso?']):
+                process(video,source,state)
+            result=decode_srt(video.with_suffix('.es-MX.srt').read_bytes())
+            self.assertEqual(result[4][2],'El tren viene tarde.')
+            self.assertEqual(source.read_bytes(),original)
+            self.assertEqual(video.read_bytes(),b'video')
+            self.assertFalse(ck.exists())
+            self.fallback_mock.assert_called_once_with(['The train is late.'])
+
+
+    def test_primary_outage_fails_over_without_repeated_primary_calls(self):
+        self.fallback_mock.return_value=[['El tren se retrasó.']]
+        with patch.object(subtitle_translate,'_translate_once',side_effect=subtitle_translate.PrimaryUnavailable(RuntimeError('offline'))) as primary:
+            self.assertEqual(subtitle_translate.translate(['The train is late.']),['El tren se retrasó.'])
+        primary.assert_called_once()
+
+    def test_primary_outage_retains_partial_backup_progress(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); v=root/'movie.mp4';v.write_bytes(b'video')
+            e=root/'movie.srt'
+            e.write_text('1\n00:00:01,000 --> 00:00:02,000\nThe train is late.\n\n2\n00:00:03,000 --> 00:00:04,000\nThe door is open.\n',encoding='utf-8')
+            self.fallback_mock.return_value=[['El tren se retrasó.'],['¿Qué es eso?']]
+            with patch.object(subtitle_translate,'_translate_once',side_effect=subtitle_translate.PrimaryUnavailable(RuntimeError('offline'))):
+                with self.assertRaisesRegex(RuntimeError,'offline'):
+                    process(v,e,root/'state')
+            ck=next((root/'state').glob('*.json'))
+            saved=json.loads(ck.read_text(encoding='utf-8'))
+            self.assertEqual(saved['slots'],['El tren se retrasó.',None])
+            self.assertFalse(v.with_suffix('.es-MX.srt').exists())
 
 if __name__=='__main__':unittest.main()
