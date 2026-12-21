@@ -357,4 +357,23 @@ class Tests(unittest.TestCase):
             self.assertEqual(saved['slots'],['El tren se retrasó.',None])
             self.assertFalse(v.with_suffix('.es-MX.srt').exists())
 
+
+    def test_safetensors_verified_and_legacy_weights_not_used(self):
+        import subtitle_fallback
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d); py=folder/'python.exe'; py.touch()
+            with patch.object(subtitle_fallback,'MODEL',folder),patch.object(subtitle_fallback,'PYTHON',py):
+                for name in subtitle_fallback.MODEL_FILES:
+                    if name!='model.safetensors': (folder/name).touch()
+                (folder/'pytorch_model.bin').write_bytes(b'legacy')
+                self.assertFalse(subtitle_fallback.installed())
+                safe=folder/'model.safetensors'
+                safe.write_bytes(b'valid-test-weights')
+                self.assertTrue(subtitle_fallback.installed())
+                with patch.object(subtitle_fallback,'WEIGHTS_SHA256',hashlib.sha256(safe.read_bytes()).hexdigest()):
+                    subtitle_fallback.verify_weights()
+                    safe.write_bytes(b'corrupted')
+                    with self.assertRaisesRegex(RuntimeError,'checksum mismatch'):
+                        subtitle_fallback.verify_weights()
+
 if __name__=='__main__':unittest.main()

@@ -4,6 +4,7 @@ The HP agent imports only this stdlib client. A dedicated CPU Python environment
 runs Marian/OPUS-MT, so the existing agent and Dell are not upgraded.
 """
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -12,10 +13,14 @@ import subprocess
 import sys
 
 MODEL_ID = 'Helsinki-NLP/opus-mt-en-es'
+# HF's automated SafeTensors conversion, pinned to the exact commit and blob
+# hash published in the original Helsinki model repository.
+MODEL_REVISION = 'fdaddf76f50fcc1583ba42f95965862a7ab30f97'
+WEIGHTS_SHA256 = 'b3ecbf954573c2fd95d05d3ad4618baf961793db0da07c2add2e8a3a6cd78d0b'
 BASE = Path.home()/'.moviehub'/'translation-fallback'/'v1'
 MODEL = BASE/'model'
 PYTHON = BASE/'venv'/('Scripts/python.exe' if os.name=='nt' else 'bin/python')
-MODEL_FILES = ['config.json','generation_config.json','pytorch_model.bin',
+MODEL_FILES = ['config.json','generation_config.json','model.safetensors',
                'source.spm','target.spm','tokenizer_config.json','vocab.json']
 
 def installed():
@@ -50,7 +55,7 @@ def load_engine():
     torch.set_num_threads(max(1,min(4,os.cpu_count() or 1)))
     tokenizer=MarianTokenizer.from_pretrained(str(MODEL),local_files_only=True)
     model=MarianMTModel.from_pretrained(str(MODEL),local_files_only=True,
-                                       use_safetensors=False,weights_only=True).eval()
+                                       use_safetensors=True,weights_only=True).eval()
     return torch,tokenizer,model
 
 def infer(lines,engine):
@@ -69,11 +74,21 @@ def infer(lines,engine):
     return [list(dict.fromkeys(t.strip() for t in decoded[i:i+3] if t.strip()))
             for i in range(0,len(decoded),3)]
 
+def verify_weights():
+    path=MODEL/'model.safetensors'
+    digest=hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda:f.read(1024*1024),b''):
+            digest.update(chunk)
+    if digest.hexdigest()!=WEIGHTS_SHA256:
+        raise RuntimeError('SafeTensors weights checksum mismatch; agent not changed')
+
 def setup():
     # Download only necessary official model files; no subtitles are uploaded.
     from huggingface_hub import snapshot_download
     BASE.mkdir(parents=True,exist_ok=True)
-    snapshot_download(MODEL_ID,local_dir=str(MODEL),allow_patterns=MODEL_FILES)
+    snapshot_download(MODEL_ID,revision=MODEL_REVISION,local_dir=str(MODEL),allow_patterns=MODEL_FILES)
+    verify_weights()
     engine=load_engine()
     outputs=infer(['The door is open.','I do not know.'],engine)
     # A real CPU inference smoke test, not a mocked prediction.
@@ -81,7 +96,7 @@ def setup():
         raise RuntimeError('Fallback smoke test: unexpected Spanish output')
     if not any('no' in t.casefold() and ('sé' in t.casefold() or 'saber' in t.casefold()) for t in outputs[1]):
         raise RuntimeError('Fallback smoke test: unexpected Spanish output')
-    print('Marian/OPUS-MT: modelo local descargado y prueba real de traduccion superada.',flush=True)
+    print('Marian: SafeTensors verificado y prueba real de traduccion superada.',flush=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
