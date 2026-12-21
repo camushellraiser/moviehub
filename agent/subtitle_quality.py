@@ -29,6 +29,57 @@ QUESTION_START=QUESTION_WORDS|{'is','are','am','was','were','do','does','did','c
 def normalized(text):
     return ' '.join(re.findall(r'[^\W_]+', ''.join(c for c in unicodedata.normalize('NFKD',text.casefold()) if not unicodedata.combining(c)), re.UNICODE))
 
+# A narrowly scoped equivalence grammar for standalone repeated expressions.
+# No arbitrary semantic guessing. "Hi, hello, hi" is three greetings, just
+# as "Hola, hola, hola" is three greetings. Mixed meanings are not merged.
+SHORT_EQUIVALENTS = (
+    (('hi','hello'), ('hola',), 'hola'),
+    (('yes','yeah','yep','yup'), ('sí',), 'sí'),
+    (('no','nope'), ('no',), 'no'),
+    (('thanks','thank you'), ('gracias',), 'gracias'),
+    (('bye','goodbye'), ('adiós',), 'adiós'),
+    (('ok','okay','alright','all right'), ('está bien','de acuerdo','bien','vale','ok'), 'está bien'),
+)
+
+def _equivalent_sequence(text, side):
+    if not isinstance(text,str) or len(text)>90 or '\n' in text or '\r' in text:
+        return None
+    raw=text.strip()
+    speaker=''
+    if raw.startswith('- '): speaker,raw='- ',raw[2:].strip()
+    ending=raw[-1:] if raw[-1:] in ('.','!','?') else ''
+    if ending: raw=raw[:-1].strip()
+    if side==1 and raw[:1] in ('¡','¿'):
+        if (raw[0],ending) not in (('¡','!'),('¿','?')): return None
+        raw=raw[1:].strip()
+    # Only complete standalone phrases and simple separators. Do not strip
+    # bracketed sound labels, names, speaker changes, or arbitrary words.
+    if not re.fullmatch(r'[^\W\d_]+(?:[ \t,;]+[^\W\d_]+)*',raw,re.UNICODE):
+        return None
+    tokens=words(raw)
+    for group,(english,spanish,canonical) in enumerate(SHORT_EQUIVALENTS):
+        phrases=sorted((words(v) for v in (english if side==0 else spanish)),key=len,reverse=True)
+        count=0
+        pos=0
+        while pos<len(tokens):
+            phrase=next((v for v in phrases if tokens[pos:pos+len(v)]==v),None)
+            if phrase is None: break
+            pos+=len(phrase)
+            count+=1
+        if pos==len(tokens) and 1<=count<=5:
+            return group,count,canonical,speaker,ending
+    return None
+
+def known_equivalent_sequence(source):
+    seq=_equivalent_sequence(source,0)
+    if seq is None or seq[1]<2:
+        return None
+    group,count,canonical,speaker,ending=seq
+    body=', '.join([canonical.capitalize()]+[canonical]*(count-1))
+    opening={'!':'¡','?':'¿'}.get(ending,'')
+    return speaker+opening+body+ending
+
+
 # Known sound labels are translated deterministically; other labels still go through QA.
 SOUNDS={
     'ethereal music': 'música etérea',
@@ -186,10 +237,24 @@ def reasons(source,target):
     tw=words(target)
     sw=words(source or '')
     flags=[]
+    seq_source=_equivalent_sequence(source,0)
+    seq_target=_equivalent_sequence(target,1) if seq_source and seq_source[1]>=2 else None
+    equivalent_count=None
+    equivalent_allowance=None
+    if seq_source and seq_source[1]>=2 and seq_target and seq_target[0]==seq_source[0]:
+        equivalent_allowance=seq_source[1]
+        if seq_target[1]==seq_source[1]:
+            equivalent_count=seq_source[1]
+        elif seq_target[1]<seq_source[1]:
+            flags.append('missing_short_equivalent')
+        # For an overlong repeated translation, keep an explicit duplication
+        # flag even if the word-level repetition differs.
+        else:
+            flags.append('duplicated_short_cue')
     target_len=len(target.strip())
     if target_len>500 or (source is not None and target_len>max(110,3*len(source)+20)):
         flags.append('length')
-    if len(tw)>=8:
+    if len(tw)>=8 and equivalent_count is None:
         for n in range(1,5):
             tr=longest_run(tw,n)
             sr=longest_run(sw,n)
@@ -223,7 +288,7 @@ def reasons(source,target):
             def whole_repeats(tokens):
                 return max((longest_run(tokens,n) for n in range(1,min(5,len(tokens))+1)
                             if n*longest_run(tokens,n)==len(tokens)),default=1)
-            if whole_repeats(tw)>max(1,whole_repeats(sw)):
+            if whole_repeats(tw)>max(1,whole_repeats(sw),equivalent_allowance or 1):
                 flags.append('duplicated_short_cue')
     return list(dict.fromkeys(flags))
 

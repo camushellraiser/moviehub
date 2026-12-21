@@ -3,7 +3,7 @@ import argparse
 import json
 import re
 from pathlib import Path
-from subtitle_quality import QualityError, reasons, known_annotation, validate_pairs
+from subtitle_quality import QualityError, reasons, known_annotation, known_equivalent_sequence, validate_pairs
 from subtitle_fallback import candidates as fallback_candidates
 
 TIMING = re.compile(r'^\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}.*$')
@@ -85,7 +85,7 @@ def known_cue(source):
     return None
 
 def deterministic_cue(source):
-    for candidate in (known_annotation(source), known_cue(source)):
+    for candidate in (known_annotation(source), known_equivalent_sequence(source), known_cue(source)):
         if candidate is not None and not reasons(source,candidate):
             return candidate
     return None

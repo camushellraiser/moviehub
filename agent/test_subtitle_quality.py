@@ -376,4 +376,52 @@ class Tests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError,'checksum mismatch'):
                         subtitle_fallback.verify_weights()
 
+
+    def test_equivalent_short_repetitions_are_preserved(self):
+        from subtitle_quality import known_equivalent_sequence
+        examples={
+            'Hi, hello, hi.':'Hola, hola, hola.',
+            'Hello, hi.':'Hola, hola.',
+            'Yes, yeah, yep!':'¡Sí, sí, sí!',
+            'Thanks, thank you.':'Gracias, gracias.',
+            'Okay, alright, ok.':'Está bien, está bien, está bien.',
+            '- Hi, hello?':'- ¿Hola, hola?',
+            'No, nope.':'No, no.',
+            'Bye, goodbye.':'Adiós, adiós.',
+        }
+        for en,es in examples.items():
+            self.assertEqual(known_equivalent_sequence(en),es)
+            self.assertFalse(reasons(en,es),(en,es,reasons(en,es)))
+        with patch.object(subtitle_translate,'_translate_once',side_effect=AssertionError('deterministic cue should not need model')):
+            self.assertEqual(subtitle_translate.translate(list(examples)),list(examples.values()))
+        self.fallback_mock.assert_not_called()
+        self.assertIn('missing_short_equivalent',reasons('Hi, hello, hi.','Hola, hola.'))
+        self.assertIn('duplicated_short_cue',reasons('Hi, hello, hi.','Hola, hola, hola, hola.'))
+        self.assertIn('duplicated_short_cue',reasons('Hi.','Hola, hola.'))
+        self.assertIn('duplicated_short_cue',reasons('Hi, hello, hi.','¿Qué es eso? ¿Qué es eso?'))
+        self.assertIsNone(known_equivalent_sequence('Hi, goodbye.'))
+        self.assertIsNone(known_equivalent_sequence('[Hi, hello]'))
+        self.assertIsNone(known_equivalent_sequence('Hi, hello, John.'))
+
+    def test_last_greeting_resumes_without_touching_other_cues(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); v=root/'film.mp4'; v.write_bytes(b'video')
+            source=root/'English.srt'; state=root/'state'; state.mkdir()
+            # A realistic sparse final checkpoint, the rest previously accepted.
+            lines=[(str(i+1),f'00:{i//60:02d}:{i%60:02d},000 --> 00:{i//60:02d}:{i%60:02d},900',
+                'Hi, hello, hi.' if i==257 else 'Hello!') for i in range(1360)]
+            source.write_text('\n\n'.join('\n'.join(x) for x in lines)+'\n',encoding='utf-8')
+            original=source.read_bytes()
+            ck=state/(hashlib.sha256(str(source.resolve()).encode()).hexdigest()+'.json')
+            slots=['¡Hola!']*1360; slots[257]=None
+            ck.write_text(json.dumps(dict(version=2,digest=hashlib.sha256(original).hexdigest(),translated=slots[:257],slots=slots,review={})),encoding='utf-8')
+            with patch.object(subtitle_translate,'_translate_once',side_effect=AssertionError('No remote model needed')):
+                process(v,source,state)
+            result=decode_srt(v.with_suffix('.es-MX.srt').read_bytes())
+            self.assertEqual(len(result),1360)
+            self.assertEqual(result[257][2],'Hola, hola, hola.')
+            self.assertTrue(all(x[2]=='¡Hola!' for i,x in enumerate(result) if i!=257))
+            self.assertEqual(source.read_bytes(),original)
+            self.assertFalse(ck.exists())
+
 if __name__=='__main__':unittest.main()
