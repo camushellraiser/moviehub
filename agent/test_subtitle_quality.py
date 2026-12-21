@@ -64,7 +64,7 @@ class Tests(unittest.TestCase):
             # Old checkpoints stay usable.
             state.mkdir()
             ck=state/(hashlib.sha256(str(e.resolve()).encode()).hexdigest()+'.json')
-            ck.write_text(json.dumps(dict(digest=hashlib.sha256(original).hexdigest(),translated=['¡Hola!']*3)))
+            ck.write_text(json.dumps(dict(digest=hashlib.sha256(original).hexdigest(),translated=['¡Hola!']*3)),encoding='utf-8')
             reports=[]
             def partially(batch):
                 result=['¡Hola!' if x=='Hello!' else None for x in batch]
@@ -74,7 +74,7 @@ class Tests(unittest.TestCase):
             with patch('subtitle_job.translate',side_effect=partially):
                 with self.assertRaisesRegex(QualityError,'1 de 30'):
                     process(v,e,state,report=lambda *args: reports.append(args))
-            saved=json.loads(ck.read_text())
+            saved=json.loads(ck.read_text(encoding='utf-8'))
             self.assertEqual(saved['version'],2)
             self.assertEqual(sum(x is not None for x in saved['slots']),29)
             self.assertIsNone(saved['slots'][4])
@@ -83,7 +83,7 @@ class Tests(unittest.TestCase):
             self.assertFalse(v.with_suffix('.es-MX.srt').exists())
             self.assertEqual(e.read_bytes(),original)
             review=next((state/'quality-review').glob('*.json'))
-            report=json.loads(review.read_text())
+            report=json.loads(review.read_text(encoding='utf-8'))
             self.assertEqual(report['cues'],[dict(index=5,cue='5',timing=a[4][1],source='Anna!',reasons=['extra_question','generic_question'])])
             with patch('subtitle_job.translate',return_value=['¡Anna!']) as translator:
                 process(v,e,state)
@@ -102,15 +102,15 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(QualityError):
                     process(v,e,state)
             review=next((state/'quality-review').glob('*.json'))
-            report=json.loads(review.read_text())
+            report=json.loads(review.read_text(encoding='utf-8'))
             dest=state/'quality-corrections'/review.name;dest.parent.mkdir()
             data=dict(digest='wrong',cues=[dict(index=1,source='Anna!',translation='¡Anna!')])
-            dest.write_text(json.dumps(data))
+            dest.write_text(json.dumps(data),encoding='utf-8')
             with self.assertRaisesRegex(ValueError,'original source'):
                 process(v,e,state)
             self.assertFalse(v.with_suffix('.es-MX.srt').exists())
             data['digest']=report['digest']
-            dest.write_text(json.dumps(data))
+            dest.write_text(json.dumps(data),encoding='utf-8')
             with patch('subtitle_job.translate') as translator:
                 process(v,e,state)
                 translator.assert_not_called()
@@ -130,7 +130,7 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     process(v,e,state)
             ck=next(state.glob('*.json'))
-            saved=json.loads(ck.read_text())
+            saved=json.loads(ck.read_text(encoding='utf-8'))
             self.assertEqual(sum(x is not None for x in saved['slots']),12)
             with patch('subtitle_job.translate',return_value=['¡Hola!']*3) as translator:
                 process(v,e,state)
