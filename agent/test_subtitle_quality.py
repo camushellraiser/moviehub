@@ -46,7 +46,7 @@ class Tests(unittest.TestCase):
         self.assertIn('generic_question',reasons('Anna!','¿Qué es eso?'))
         # Accepted first and third results survive a failed middle cue.
         with patch.object(subtitle_translate,'_translate_once',side_effect=[
-            ['¡Hola!','¿Qué es eso?','Adiós.'],['¿Qué es eso?'],['¿Qué es eso?']]):
+            ['¿Qué es eso?'],['¿Qué es eso?'],['¿Qué es eso?']]):
             with self.assertRaises(subtitle_translate.BatchQualityError) as ctx:
                 subtitle_translate.translate(['Hello!','Anna!','Goodbye.'])
         self.assertEqual(ctx.exception.results,['¡Hola!',None,'Adiós.'])
@@ -118,7 +118,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(e.read_bytes(),srt('Anna!'))
 
     def test_malformed_batch_isolated(self):
-        with patch.object(subtitle_translate,'_translate_once',side_effect=[ValueError('bad batch'),['¡Hola!'],['¡Anna!']]):
+        with patch.object(subtitle_translate,'_translate_once',side_effect=[ValueError('bad batch'),['¡Anna!']]):
             self.assertEqual(subtitle_translate.translate(['Hello!','Anna!']),['¡Hola!','¡Anna!'])
 
     def test_network_failure_preserves_checkpoint(self):
@@ -186,4 +186,96 @@ class Tests(unittest.TestCase):
             summary=audit(root,state,out)
             self.assertEqual(summary['flagged'],1)
             self.assertIn('repetition',out.read_text(encoding='utf-8-sig'))
+
+    def test_short_cue_autonomous_recovery(self):
+        phrases=[
+            'Mm-hm.','Whoa!','Oh.','Mm-hm.',
+            'Yeah.\n- Okay. All right.','- Hey. Hey.\n- Whoa. Whoa. Hey. Come on.',
+            'Hello.','What happened?','Thanks.','Thank you.','Okay. Okay.',
+            'Okay. All right.','Hoho!','Whoa!','What are you talking about?',
+            "I don't know.",'Mm-hm.','What are you talking about?','Ryan.','Ryan.',
+            'Get in, get in.','Emma...',"Okay. It's okay. Okay.",'Oh.',
+            'Come on! Come on!','Help!','Thank you.','Ricky.','Ricky.'
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); video=root/'film.mp4'; video.write_bytes(b'video')
+            source=root/'English.eng.srt'; state=root/'state'; state.mkdir()
+            # Spread unresolved slots across the file, retaining 1626 accepted cues.
+            pending={i*55+20:text for i,text in enumerate(phrases)}
+            a=[]
+            for i in range(1655):
+                second=i%60; minute=i//60
+                a.append((str(i+1),f'00:{minute:02d}:{second:02d},000 --> 00:{minute:02d}:{second:02d},900',
+                          pending.get(i,'Hello!')))
+            source.write_text('\n\n'.join('\n'.join(x) for x in a)+'\n',encoding='utf-8')
+            original=source.read_bytes()
+            ck=state/(hashlib.sha256(str(source.resolve()).encode()).hexdigest()+'.json')
+            slots=[None if i in pending else '¡Hola!' for i in range(len(a))]
+            ck.write_text(json.dumps(dict(version=2,digest=hashlib.sha256(original).hexdigest(),
+                translated=slots[:20],slots=slots,review={})),encoding='utf-8')
+            reports=[]
+            with patch.object(subtitle_translate,'_translate_once',side_effect=AssertionError('model must not be needed')):
+                process(video,source,state,report=lambda *args:reports.append(args))
+            result=decode_srt(video.with_suffix('.es-MX.srt').read_bytes())
+            self.assertEqual(len(result),1655)
+            self.assertEqual(reports[-1],('ready',1655,1655))
+            validate_pairs(a,result)
+            self.assertEqual(source.read_bytes(),original)
+            self.assertEqual(video.read_bytes(),b'video')
+            self.assertTrue(all(result[i][2]=='¡Hola!' for i in range(len(a)) if i not in pending))
+            self.assertFalse(ck.exists())
+            for i in pending:
+                self.assertEqual(result[i][2],subtitle_translate.deterministic_cue(a[i][2]))
+
+    def test_segmented_fallback_preserves_speakers(self):
+        source='- Turn left.\n- Not now.'
+        with patch.object(subtitle_translate,'_translate_once',side_effect=[
+            ['que '*100],['que '*100],['que '*100],['- Gira a la izquierda.'],['- Ahora no.']]):
+            self.assertEqual(subtitle_translate.translate([source]),['- Gira a la izquierda.\n- Ahora no.'])
+        self.assertFalse(reasons('Get in, get in.','Entra, entra.'))
+        self.assertIn('duplicated_short_cue',reasons('Thank you.','Gracias. Gracias.'))
+        self.assertIsNone(subtitle_translate.deterministic_cue('Run.'))
+        self.assertIsNone(subtitle_translate.deterministic_cue('May.'))
+
+    def test_still_invalid_reports_candidate(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); v=root/'film.mp4'; v.write_bytes(b'video')
+            e=root/'film.srt'; original=srt('Anna!'); e.write_bytes(original)
+            with patch.object(subtitle_translate,'_translate_once',return_value=['¿Qué es eso?']):
+                with self.assertRaises(QualityError): process(v,e,root/'state')
+            report=json.loads(next((root/'state'/'quality-review').glob('*.json')).read_text(encoding='utf-8'))
+            self.assertEqual(report['cues'][0]['rejected_candidate'],'¿Qué es eso?')
+            self.assertFalse(v.with_suffix('.es-MX.srt').exists())
+
+    def test_quality_worker_bounded_autoretry(self):
+        import importlib.util, sys, types
+        # Isolate worker scheduling from the local BitComet service and network.
+        bitcomet=types.ModuleType('bitcomet_details')
+        for key in ('ROOT','completed_details','completed_files','retire_only'):
+            setattr(bitcomet,key,None)
+        requests=types.ModuleType('requests')
+        for name in ('ConnectionError','Timeout','HTTPError'):
+            setattr(requests,name,type(name,(Exception,),{}))
+        spec=importlib.util.spec_from_file_location('test_isolated_worker',Path(__file__).with_name('subtitle_worker.py'))
+        module=importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules,{'bitcomet_details':bitcomet,'requests':requests}):
+            spec.loader.exec_module(module)
+        worker=module.SubtitleWorker('dummy')
+        worker.report('1','error',29,30)
+        try:
+            with patch.object(worker,'run',side_effect=QualityError('unresolved')),patch.object(module.logging,'warning'),patch.object(module.logging,'exception'):
+                for i in range(3):
+                    worker.seen.add('1')
+                    worker.safe_run('1')
+                    if i<2:
+                        self.assertNotIn('1',worker.seen)
+                        self.assertEqual(worker.progress['1']['subtitle_status'],'waiting')
+                    else:
+                        self.assertIn('1',worker.seen)
+                        self.assertEqual(worker.progress['1']['subtitle_status'],'error')
+                self.assertEqual(worker.quality_retries['1'],2)
+                self.assertEqual(worker.progress['1']['subtitle_done'],29)
+        finally:
+            worker.pool.shutdown()
+
 if __name__=='__main__':unittest.main()

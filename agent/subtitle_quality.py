@@ -217,10 +217,14 @@ def reasons(source,target):
                 flags.append('generic_question')
             if len(tw)>max(8,len(sw)*3+2):
                 flags.append('short_expansion')
-            for n in range(1,5):
-                if longest_run(tw,n)>=2 and longest_run(tw,n)>longest_run(sw,n) and n*longest_run(tw,n)==len(tw):
-                    flags.append('duplicated_short_cue')
-                    break
+            # A real repeated utterance can change its number of words
+            # between languages ("Get in, get in" -> "Entra, entra").
+            # Compare full-utterance repetition counts, not equal token widths.
+            def whole_repeats(tokens):
+                return max((longest_run(tokens,n) for n in range(1,min(5,len(tokens))+1)
+                            if n*longest_run(tokens,n)==len(tokens)),default=1)
+            if whole_repeats(tw)>max(1,whole_repeats(sw)):
+                flags.append('duplicated_short_cue')
     return list(dict.fromkeys(flags))
 
 def validate_pairs(original,translated):

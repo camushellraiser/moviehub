@@ -69,6 +69,7 @@ class SubtitleWorker:
         self.active_task=None
         self.seen=set()
         self.retry_at={}
+        self.quality_retries={}
         self.progress={}
         self.state=Path.home()/'.moviehub'/'subtitles'
         self.journal_retry={}
@@ -134,11 +135,26 @@ class SubtitleWorker:
         for journal in self.journals_for(task): self.journal_retry.pop(journal,None)
         self.seen.discard(task)
         self.retry_at.pop(task,None)
+        self.quality_retries.pop(task,None)
         self.report(task,'queued_retry',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
     def safe_run(self,task):
         try:
             self.run(task)
-            if task in self.seen: self.retry_at.pop(task,None)
+            if task in self.seen:
+                self.retry_at.pop(task,None)
+                self.quality_retries.pop(task,None)
+        except QualityError:
+            previous=self.progress.get(task,{})
+            attempt=self.quality_retries.get(task,0)
+            if attempt<2:
+                self.quality_retries[task]=attempt+1
+                self.retry_at[task]=time.monotonic()+60*(attempt+1)
+                self.seen.discard(task)
+                self.report(task,'waiting',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
+                logging.warning('Subtitle QA recovery retry %d/2 scheduled',attempt+1)
+            else:
+                self.report(task,'error',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
+                logging.exception('Subtitle quality still requires review after bounded recovery')
         except (requests.ConnectionError,requests.Timeout,requests.HTTPError) as exc:
             # A short outage must not discard the checkpoint or block other jobs.
             previous=self.progress.get(task,{})

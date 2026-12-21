@@ -79,6 +79,7 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
     # Version 2 keeps one slot per original cue: None is deliberately unresolved.
     done=list(previous)+[None]*(len(original)-len(previous))
     issues={}
+    rejected_candidates={}
     for i,t in enumerate(done):
         if t is None:
             continue
@@ -129,9 +130,11 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
         try:
             candidates=translate(batch)
             rejected={}
+            rejected_text={}
         except BatchQualityError as exc:
             candidates=exc.results
             rejected=exc.issues
+            rejected_text=exc.rejected_candidates
         if not isinstance(candidates,list) or len(candidates)!=len(indexes):
             raise QualityError('Translation batch count mismatch')
         for j,(i,t) in enumerate(zip(indexes,candidates)):
@@ -141,6 +144,8 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
             if flags:
                 done[i]=None
                 issues[i]=flags
+                last=rejected_text.get(j,t)
+                if isinstance(last,str): rejected_candidates[i]=last[:500]
             else:
                 done[i]=t
                 issues.pop(i,None)
@@ -153,7 +158,8 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
         atomic(review_path,json.dumps(dict(digest=digest,checkpoint=key,
             source_name=source.name,total=len(original),accepted=progress(),
             cues=[dict(index=i+1,cue=original[i][0],timing=original[i][1],
-                       source=original[i][2],reasons=issues.get(i,['unresolved']))
+                       source=original[i][2],reasons=issues.get(i,['unresolved']),
+                       **({'rejected_candidate':rejected_candidates[i]} if i in rejected_candidates else {}))
                   for i in unresolved]),ensure_ascii=False,indent=2))
         detail='; '.join(str(original[i][0])+': '+','.join(issues.get(i,['unresolved'])) for i in unresolved[:20])
         message=f'Revision de subtitulos: {len(unresolved)} de {len(original)} dialogos. {detail}'

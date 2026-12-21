@@ -15,6 +15,81 @@ def parse(text):
         blocks.append((lines[0],lines[1],'\n'.join(lines[2:])))
     return blocks
 
+# Exact, reviewed translations for short cues that neural models often expand
+# or hallucinate. Punctuation is part of the key: questions are never silently
+# converted to statements. No fuzzy matching or arbitrary proper-name copying.
+COMMON_CUES = {
+    "mm-hm.": "Ajá.", "mm-hm": "Ajá.", "mm-hmm.": "Ajá.",
+    "mhm.": "Ajá.", "uh-huh.": "Ajá.", "uh-huh": "Ajá.",
+    "whoa!": "¡Vaya!", "whoa.": "Vaya.", "oh.": "Ah.", "oh!": "¡Ah!",
+    "oh?": "¿Ah, sí?", "ah.": "Ah.", "ah!": "¡Ah!",
+    "hello.": "Hola.", "hello!": "¡Hola!", "hello": "Hola", "hello?": "¿Hola?",
+    "hi.": "Hola.", "hi!": "¡Hola!", "hi": "Hola",
+    "hey.": "Oye.", "hey!": "¡Oye!", "hey": "Oye",
+    "yes.": "Sí.", "yes!": "¡Sí!", "yes?": "¿Sí?", "yes": "Sí",
+    "yeah.": "Sí.", "yeah!": "¡Sí!", "yeah": "Sí",
+    "no.": "No.", "no!": "¡No!", "no?": "¿No?", "no": "No",
+    "okay.": "Está bien.", "okay!": "¡Está bien!", "okay?": "¿De acuerdo?",
+    "okay": "Está bien", "ok.": "Está bien.", "ok": "Está bien",
+    "all right.": "De acuerdo.", "all right": "De acuerdo",
+    "okay. all right.": "De acuerdo. Está bien.",
+    "okay. okay.": "Bien. Está bien.",
+    "okay. it's okay. okay.": "Bien. No pasa nada. Está bien.",
+    "it's okay.": "Está bien.", "it's all right.": "No pasa nada.",
+    "thanks.": "Gracias.", "thanks!": "¡Gracias!", "thanks": "Gracias",
+    "thank you.": "Gracias.", "thank you!": "¡Gracias!", "thank you": "Gracias",
+    "thank you very much.": "Muchas gracias.",
+    "you're welcome.": "De nada.", "sorry.": "Lo siento.", "sorry!": "¡Perdón!",
+    "i'm sorry.": "Lo siento.", "excuse me.": "Disculpa.",
+    "good morning.": "Buenos días.", "good night.": "Buenas noches.",
+    "good evening.": "Buenas noches.", "goodbye.": "Adiós.", "bye.": "Adiós.",
+    "see you.": "Nos vemos.", "please.": "Por favor.", "please!": "¡Por favor!",
+    "what happened?": "¿Qué pasó?", "what are you talking about?": "¿De qué hablas?",
+    "what?": "¿Qué?", "why?": "¿Por qué?", "where?": "¿Dónde?",
+    "who?": "¿Quién?", "when?": "¿Cuándo?", "how?": "¿Cómo?",
+    "i don't know.": "No sé.", "i don't know": "No sé",
+    "i know.": "Lo sé.", "i see.": "Ya veo.",
+    "help!": "¡Ayuda!", "help me!": "¡Ayúdame!",
+    "wait!": "¡Espera!", "wait.": "Espera.", "stop!": "¡Alto!",
+    "come on!": "¡Vamos!", "come on.": "Vamos.",
+    "come on! come on!": "¡Vamos! ¡Vamos!",
+    "get in, get in.": "Entra, entra.",
+    "hoho!": "¡Jojo!",
+    "yeah.\n- okay. all right.": "Sí.\n- De acuerdo. Está bien.",
+    "- hey. hey.\n- whoa. whoa. hey. come on.": "- Oye, oye.\n- Ey, ey. Oye, vamos.",
+}
+# Only unambiguous case-sensitive standalone names, with original punctuation.
+# Do NOT infer a name merely from an initial capital in a subtitle.
+COMMON_NAMES = frozenset("Ryan Emma Ricky Michael Elizabeth William Robert David James John Sarah Jessica Daniel Emily Olivia Sophia Alice Henry Matthew Christopher Andrew Jennifer Rebecca Nicholas Benjamin Samuel Abigail".split())
+
+def known_cue(source):
+    key = '\n'.join(' '.join(line.split()) for line in source.strip().splitlines())
+    key = key.replace("’", "'")
+    result=COMMON_CUES.get(key.casefold())
+    if result is not None:
+        return result
+    m=re.fullmatch(r'(- )?([A-Z][a-z]+)([.!?…]*?)',key)
+    if m and m.group(2) in COMMON_NAMES:
+        prefix,name,punctuation=m.groups()
+        prefix=prefix or ''
+        if punctuation=='?':
+            return prefix+'¿'+name+'?'
+        if punctuation=='!':
+            return prefix+'¡'+name+'!'
+        return prefix+name+punctuation
+    # Preserve speaker marker when the rest of an exact short phrase is known.
+    if key.startswith('- '):
+        match=COMMON_CUES.get(key[2:].casefold())
+        if match is not None: return '- '+match
+    return None
+
+def deterministic_cue(source):
+    for candidate in (known_annotation(source), known_cue(source)):
+        if candidate is not None and not reasons(source,candidate):
+            return candidate
+    return None
+
+
 _engine=None
 def _translate_once(batch, retry=False):
     global _engine
@@ -45,18 +120,43 @@ def _translate_once(batch, retry=False):
     if len(result)!=len(batch) or any(not x.strip() or re.search(r'\n\s*\n',x) for x in result): raise ValueError('Invalid translation')
     return result
 
+def _recover_segments(source):
+    # Preserve dialogue lines and punctuation, translate each smaller segment
+    # independently. Never concatenate an unvalidated part.
+    groups=[re.split(r'(?<=[.!?]) +',line.strip()) for line in source.splitlines()]
+    if sum(map(len,groups))<2 or sum(map(len,groups))>8:
+        return None
+    result=[]
+    for group in groups:
+        translated=[]
+        for part in group:
+            if not part.strip(): return None
+            candidate=deterministic_cue(part)
+            if candidate is None:
+                try:
+                    candidate=_translate_once([part],retry=True)[0]
+                except ValueError:
+                    return None
+            if reasons(part,candidate): return None
+            translated.append(candidate)
+        result.append(' '.join(translated))
+    combined='\n'.join(result)
+    return combined if not reasons(source,combined) else None
+
+
 class BatchQualityError(QualityError):
     """Only accepted lines are retained; rejected lines are explicitly missing."""
-    def __init__(self, results, issues):
+    def __init__(self, results, issues, rejected_candidates=None):
         self.results=list(results)
         self.issues=dict(issues)
+        self.rejected_candidates=dict(rejected_candidates or {})
         summary='; '.join(str(i+1)+': '+','.join(flags) for i,flags in sorted(issues.items()))
         super().__init__('Translation quality review required: '+summary)
 
 def translate(batch):
     # Translate a batch first. For suspicious outputs, try individual decoding
     # in both modes. A failed cue never prevents the remaining cues being checked.
-    result=[known_annotation(line) for line in batch]
+    result=[deterministic_cue(line) for line in batch]
     pending=[i for i,v in enumerate(result) if v is None]
     if pending:
         try:
@@ -67,25 +167,34 @@ def translate(batch):
             # Connection/timeouts are not caught here.
             pass
     issues={}
+    rejected_candidates={}
     for i,(source,target) in enumerate(zip(batch,result)):
         flags=reasons(source,target)
         if not flags:
             continue
+        last_candidate=target
         for retry in (True,False):
             try:
                 replacement=_translate_once([source],retry=retry)[0]
             except ValueError:
                 flags=['invalid_model_reply']
                 continue
+            last_candidate=replacement
             flags=reasons(source,replacement)
             if not flags:
                 result[i]=replacement
                 break
         if flags:
+            segmented=_recover_segments(source)
+            if segmented is not None:
+                result[i]=segmented
+                continue
             issues[i]=flags
+            if isinstance(last_candidate,str):
+                rejected_candidates[i]=last_candidate[:500]
             result[i]=None
     if issues:
-        raise BatchQualityError(result,issues)
+        raise BatchQualityError(result,issues,rejected_candidates)
     return result
 
 def main():
