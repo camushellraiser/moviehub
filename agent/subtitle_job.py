@@ -309,7 +309,7 @@ def finish_replacement(journal,root,retire):
     os.replace(journal,journal.with_name('complete.json'))
     return data['total']
 
-def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,identify,generated=False):
+def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,identify,generated=False,archive_english=False):
     """Stage verified copies and journal before retiring a completed task.
     The English and Spanish sidecars are retained separately at the video stem.
     No existing different subtitle is overwritten.
@@ -345,7 +345,8 @@ def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,
     if journal.exists(): return journal
     outputs=[]; inputs=[]
     pairs=[('translated.srt',sp,video.with_suffix('.spa.srt'),None if generated else spanish)]
-    if english: pairs.append(('original.srt',en,video.with_suffix('.eng.srt'),english))
+    english_path=video.with_suffix('.eng.srt.backup' if archive_english else '.eng.srt')
+    if english: pairs.append(('original.srt',en,english_path,english))
     for label,data,dest,source in pairs:
         if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.read_bytes()!=data)):
             raise ValueError('Existing different subtitle retained for review')
@@ -359,7 +360,7 @@ def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,
     payload=dict(mode='language_pair',task=str(task),infohash=infohash.lower(),folder=str(folder),
                  video=str(video),video_size=video.stat().st_size,source=str(video.with_suffix('.spa.srt')),
                  target=str(video.with_suffix('.spa.srt')),original=digest_bytes(en or sp),translated=digest_bytes(sp),
-                 english=str(video.with_suffix('.eng.srt')) if english else None,english_digest=digest_bytes(en) if english else None,
+                 archive_english=bool(archive_english),english=str(english_path) if english else None,english_digest=digest_bytes(en) if english else None,
                  subtitle_status='replaced' if generated else 'spanish',total=len(sb),inputs=inputs,outputs=outputs)
     atomic(journal,json.dumps(payload,ensure_ascii=False))
     return journal
@@ -389,7 +390,8 @@ def finish_language_pair(journal,root,retire):
     if folder==root or not folder.is_relative_to(root) or not video.is_relative_to(folder) or video.stat().st_size!=data['video_size']:
         raise ValueError('Media identity changed')
     expected={video.with_suffix('.spa.srt'):'translated.srt'}
-    if data.get('english'): expected[video.with_suffix('.eng.srt')]='original.srt'
+    english_path=video.with_suffix('.eng.srt.backup' if data.get('archive_english') else '.eng.srt')
+    if data.get('english'): expected[english_path]='original.srt'
     copies={}
     for item in data['outputs']:
         p=Path(item['path'])
@@ -400,7 +402,7 @@ def finish_language_pair(journal,root,retire):
         copies[p]=b
     if set(copies)!=set(expected): raise ValueError('Incomplete language pair')
     if data['subtitle_status']=='replaced':
-        validate_pairs(decode_srt(copies[video.with_suffix('.eng.srt')]),decode_srt(copies[video.with_suffix('.spa.srt')]))
+        validate_pairs(decode_srt(copies[english_path]),decode_srt(copies[video.with_suffix('.spa.srt')]))
     inputs=[]; missing=False
     for item in data['inputs']:
         p=Path(item['path']);dest=Path(item['output'])

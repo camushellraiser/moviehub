@@ -258,7 +258,7 @@ class SubtitleWorker:
                         allowed_root=details['folder'],output_path=spanish)
             try:
                 journal=prepare_language_pair(video,english,spanish,details['folder'],ROOT,self.state,
-                    task,details['infohash'],subtitle_language,generated=(language=='en'))
+                    task,details['infohash'],subtitle_language,generated=(language=='en'),archive_english=True)
             except QualityError:
                 raise
             except Exception:

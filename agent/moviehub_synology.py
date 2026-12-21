@@ -1,4 +1,4 @@
-"""Read-only NAS verification. Never copies, changes or deletes media."""
+"""NAS verification plus verified English subtitle archiving for MovieHub records."""
 import hashlib
 import json
 import logging
@@ -8,7 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
-from bitcomet_details import ROOT, completed_details, completed_files, task_inventory
+from bitcomet_details import ROOT, completed_details, completed_files, task_inventory, task_folder
+
+from moviehub_plex_backup import migrate, archived
+from subtitle_worker import subtitle_language
 
 POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='moviehub-nas')
 _future = None
@@ -59,7 +62,19 @@ def result_for(items, nas, subtitle_status):
     if not nas.is_dir():
         return dict(sync_status='nas_unavailable', files_total=count, files_verified=0,
                     bytes_total=total, bytes_verified=0)
+    video_items=[x for x in items if x['video']]
     for item in items:
+        if item.get('english_archive'):
+            if len(video_items)==1 and archived(nas,video_items[0]['path'],item['digest'],item['size']):
+                # A verified backup counts even when the English sidecar is absent.
+                arrived += item['size']
+                verified += 1
+            continue
+        if (len(video_items)==1 and item['digest'] and
+                Path(item['path']).name.casefold().endswith(('.eng.srt','.en.srt','.english.srt','.eng.srt.backup'))
+                and archived(nas,video_items[0]['path'],item['digest'],item['size'])):
+            arrived+=item['size'];verified+=1
+            continue
         p = nas / item['path']
         try:
             if not p.is_file():
@@ -118,6 +133,7 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
         with sqlite3.connect(history_file,timeout=5) as hist:
             records = hist.execute('select id,task_id,infohash,receipt,payload from records').fetchall()
         by_task = {}
+        receipt_data={}
         for ident,task,h,receipt,payload in records:
             record=json.loads(payload)
             if receipt:
@@ -125,10 +141,16 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
                     data=json.loads((state/'retire'/receipt/'complete.json').read_text(encoding='utf-8'))
                     if str(data['task'])!=task or data['infohash'].lower()!=h:
                         continue
+                    receipt_data[ident]=(data,state/'retire'/receipt)
                     paths = [Path(data['video']),Path(data['source'])]
-                    if data.get('english'): paths.append(Path(data['english']))
                     items=media_manifest(paths)
-                    if data.get('english_digest') and not any(x['digest']==data['english_digest'] for x in items): continue
+                    if data.get('english_digest'):
+                        original=state/'retire'/receipt/'original.srt'
+                        raw=original.read_bytes()
+                        if len(raw)>MAX_SRT or hashlib.sha256(raw).hexdigest()!=data['english_digest']: continue
+                        english_rel=relative(data['english'],ROOT)
+                        items.append(dict(path=english_rel,size=len(raw),mtime=original.stat().st_mtime,
+                            digest=data['english_digest'],video=False,english_archive=True))
                     if not any(x['digest']==data.get('translated') for x in items):
                         # Replacement must include the finished SRT.
                         continue
@@ -137,6 +159,7 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
                     continue
             else:
                 by_task.setdefault(task,[]).append((ident,h,record))
+        inventory=None
         try:
             inventory=task_inventory(local,password)
             for task,entries in by_task.items():
@@ -158,6 +181,14 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
         except Exception:
             logging.warning('NAS monitor: BitComet inventory unavailable')
         conn.commit()
+        # Run archive migration independently of current sync progress. Persist
+        # outcomes to rotate historical candidates (including NAS-only films).
+        conn.execute('create table if not exists plex_archive(id text primary key, checked_at text, status text)')
+        conn.commit()
+        try:
+            archive_cycle(conn,records,receipt_data,nas,local,password,inventory)
+        except Exception:
+            logging.exception('English backup cycle paused safely')
         # Rotate incomplete records; completed verification remains in history.
         pending=conn.execute('select id,task_id,payload,subtitle_status from media where verified=0 order by checked_at is not null, checked_at limit 25').fetchall()
         for rid,task,raw,sub in pending:
@@ -179,6 +210,48 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
             conn.execute('update media set checked_at=?,verified=? where id=?',(checked,int(result['sync_status']=='verified'),rid))
             conn.commit()
 
+
+def archive_cycle(conn,records,receipt_data,nas,local,password,inventory):
+    if inventory is None or not ROOT.is_dir() or not nas.is_dir(): return
+    # Never alter a folder referenced by a currently active/seeding torrent.
+    folders=[task_folder(local,password,task).resolve() for task in inventory]
+    identity=lambda items:{k:(x.get('type'),x.get('infohash')) for k,x in items.items()}
+    initial=identity(inventory)
+    def can_modify(folder):
+        folder=folder.resolve()
+        if any(folder.is_relative_to(f) or f.is_relative_to(folder) for f in folders): return False
+        return identity(task_inventory(local,password))==initial
+    candidates=[]
+    for rid,task,h,receipt,payload in records:
+        record=json.loads(payload)
+        row=conn.execute('select checked_at from plex_archive where id=?',(rid,)).fetchone()
+        candidates.append((row[0] if row else '',rid))
+    # A rotating pass guarantees that a late Synology copy will be picked up
+    # again. Only touch exact recorded media paths; no title-only guesses.
+    for _,rid in sorted(candidates)[:12]:
+        status='no_exact_path'
+        try:
+            if rid in receipt_data:
+                data,directory=receipt_data[rid]
+                video_rel=relative(data['video'],ROOT)
+                status=migrate(nas,ROOT,video_rel,int(data['video_size']),subtitle_language,can_modify,data,directory)
+            else:
+                row=conn.execute('select payload from media where id=?',(rid,)).fetchone()
+                if row:
+                    videos=[x for x in json.loads(row[0]) if x.get('video')]
+                    if len(videos)==1:
+                        v=videos[0]
+                        status=migrate(nas,ROOT,v['path'],int(v['size']),subtitle_language,can_modify)
+        except (OSError,ValueError,KeyError,TypeError) as exc:
+            status='review_'+type(exc).__name__
+            logging.warning('English backup retained for review: %s (%s)',rid[:12],type(exc).__name__)
+        previous=conn.execute('select status from plex_archive where id=?',(rid,)).fetchone()
+        if not previous or previous[0]!=status:
+            title=next((json.loads(x[4]).get('title') for x in records if x[0]==rid),rid[:12])
+            print('Respaldo Plex:',title,'|',status,flush=True)
+        conn.execute('insert into plex_archive(id,checked_at,status) values(?,?,?) on conflict(id) do update set checked_at=excluded.checked_at,status=excluded.status',(rid,now(),status))
+        conn.commit()
+
 def save_manifest(conn,ident,task,items,status):
     raw=json.dumps(items,ensure_ascii=False,sort_keys=True)
     conn.execute('''insert into media(id,task_id,payload,subtitle_status) values(?,?,?,?)
@@ -196,3 +269,4 @@ def schedule(state,password,token,url,key,owner,device,fingerprint):
     if time.monotonic()-_last<20: return
     _last=time.monotonic()
     _future=POOL.submit(cycle,state,password,token,url,key,owner,device,fingerprint)
+

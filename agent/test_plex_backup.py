@@ -1,0 +1,140 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+import sys
+import types
+from pathlib import Path
+from unittest.mock import patch
+from moviehub_plex_backup import migrate, archive_path, archived, sha, store
+from subtitle_job import prepare_language_pair, finish_language_pair
+
+def srt(text):
+    return ('1\n00:00:00,000 --> 00:00:01,000\n'+text+'\n').encode('utf-8')
+EN=srt('Hello, my friend. How are you today?')
+ES=srt('Hola, amigo. ¿Cómo estás hoy?')
+def identify(blocks):
+    return 'es' if 'Hola' in blocks[0][2] else 'en' if 'Hello' in blocks[0][2] else None
+
+class ArchiveTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base=Path(self.temp.name)
+        self.root=self.base/'HP';self.nas=self.base/'NAS';self.state=self.base/'state'
+        self.rel=Path('Movie (2025)')/'Movie (2025).mp4'
+        self.lv=self.root/self.rel;self.nv=self.nas/self.rel
+        for p in (self.lv,self.nv):
+            p.parent.mkdir(parents=True)
+            p.write_bytes(b'video')
+        self.es=self.nv.with_suffix('.spa.srt');self.es.write_bytes(ES)
+        self.en=self.nv.with_suffix('.eng.srt');self.en.write_bytes(EN)
+        self.state.mkdir()
+    def migrate(self,**kw):
+        return migrate(self.nas,self.root,self.rel,5,identify,kw.pop('can_modify',lambda _:True),**kw)
+    def test_nas_only_idempotent(self):
+        self.lv.unlink()
+        self.assertEqual(self.migrate(),'archived')
+        self.assertTrue(archived(self.nas,self.rel,sha(EN),len(EN)))
+        self.assertFalse(self.en.exists())
+        self.assertEqual(self.es.read_bytes(),ES)
+        self.assertEqual(self.nv.read_bytes(),b'video')
+        self.assertEqual(self.migrate(),'no_english')
+        self.en.write_bytes(EN) # delayed Synology copy
+        self.assertEqual(self.migrate(),'archived')
+        self.assertFalse(self.en.exists())
+    def test_no_spanish_no_removal(self):
+        self.es.unlink()
+        self.assertEqual(self.migrate(),'waiting_spanish')
+        self.assertEqual(self.en.read_bytes(),EN)
+        self.assertFalse(archive_path(self.nas,self.rel,sha(EN)).exists())
+    def test_active_or_uncertain_no_removal(self):
+        self.assertEqual(self.migrate(can_modify=lambda _:False),'active_or_unconfirmed')
+        self.assertTrue(self.en.exists())
+    def test_bad_archive_no_removal(self):
+        p=archive_path(self.nas,self.rel,sha(EN))
+        p.parent.mkdir(parents=True);p.write_bytes(b'corrupt')
+        with self.assertRaises(ValueError): self.migrate()
+        self.assertTrue(self.en.exists())
+        self.assertEqual(p.read_bytes(),b'corrupt')
+    def test_old_raw_source_on_nas_and_local(self):
+        raw_local=self.lv.parent/'English.srt';raw_local.write_bytes(EN)
+        raw_nas=self.nv.parent/'English.srt';raw_nas.write_bytes(EN)
+        unrelated=self.nv.parent/'Commentary.eng.srt';unrelated.write_bytes(EN)
+        receipt={'english_digest':sha(EN),'inputs':[{'path':str(raw_local),'digest':sha(EN)}]}
+        self.assertEqual(self.migrate(receipt=receipt),'archived')
+        self.assertFalse(raw_local.exists());self.assertFalse(raw_nas.exists());self.assertFalse(self.en.exists())
+        self.assertTrue(unrelated.exists())
+    def test_unrelated_wrong_video_and_language(self):
+        self.en.write_bytes(ES)
+        self.assertEqual(self.migrate(),'review_language')
+        self.assertTrue(self.en.exists())
+        self.assertEqual(migrate(self.nas,self.root,self.rel,100,identify,lambda _:True),'waiting_video')
+    def test_new_pair_and_private_backup(self):
+        e=self.lv.parent/'English.srt';e.write_bytes(EN)
+        sp=self.lv.parent/'Spanish.srt';sp.write_bytes(ES)
+        j=prepare_language_pair(self.lv,e,sp,self.lv.parent,self.root,self.state,'1','a'*40,identify,archive_english=True)
+        finish_language_pair(j,self.root,lambda *args:None)
+        self.assertFalse(e.exists())
+        self.assertFalse(self.lv.with_suffix('.eng.srt').exists())
+        staged=self.lv.with_suffix('.eng.srt.backup')
+        self.assertEqual(staged.read_bytes(),EN)
+        receipt=json.loads(j.with_name('complete.json').read_text())
+        self.assertEqual(self.migrate(receipt=receipt,receipt_dir=j.parent),'archived')
+        self.assertFalse(staged.exists())
+        self.assertEqual((j.parent/'original.srt').read_bytes(),EN)
+        self.assertTrue(archived(self.nas,self.rel,sha(EN),len(EN)))
+    def test_archive_write_failure_and_unrelated(self):
+        with patch('moviehub_plex_backup.publish_verified',side_effect=PermissionError('read-only')):
+            with self.assertRaises(PermissionError): self.migrate()
+        self.assertTrue(self.en.is_file())
+        self.assertTrue(self.es.is_file())
+
+class MonitorTests(unittest.TestCase):
+    def monitor(self):
+        import importlib
+        # Test the genuine monitor with only the external service modules stubbed
+        # in the sandbox; HP already has these runtime dependencies installed.
+        try:
+            import moviehub_synology as monitor
+            return monitor
+        except ModuleNotFoundError:
+            bit=types.ModuleType('bitcomet_details')
+            bit.ROOT=Path('E:/Peliculas')
+            for name in ('completed_details','completed_files','task_inventory','task_folder'):
+                setattr(bit,name,lambda *args:None)
+            worker=types.ModuleType('subtitle_worker');worker.subtitle_language=identify
+            with patch.dict(sys.modules,{'bitcomet_details':bit,'subtitle_worker':worker}):
+                return importlib.import_module('moviehub_synology')
+    def test_archive_counts_as_verified_and_failure_does_not(self):
+        m=self.monitor()
+        with tempfile.TemporaryDirectory() as d:
+            nas=Path(d);rel=Path('Movie')/'Movie.mp4';v=nas/rel
+            v.parent.mkdir();v.write_bytes(b'video')
+            s=v.with_suffix('.spa.srt');s.write_bytes(ES)
+            items=m.media_manifest([v,s],nas)
+            items.append(dict(path=str(rel.with_suffix('.eng.srt.backup')),size=len(EN),
+                mtime=0,digest=sha(EN),video=False,english_archive=True))
+            self.assertEqual(m.result_for(items,nas,'replaced')['files_verified'],2)
+            store(nas,rel,EN,'English.srt')
+            self.assertEqual(m.result_for(items,nas,'replaced')['sync_status'],'verified')
+    def test_history_manifest_nas_only(self):
+        m=self.monitor()
+        with tempfile.TemporaryDirectory() as d:
+            r=Path(d);root=r/'HP';root.mkdir();nas=r/'NAS';nas.mkdir()
+            rel=Path('Movie')/'Movie.mp4';v=nas/rel
+            v.parent.mkdir();v.write_bytes(b'video')
+            v.with_suffix('.spa.srt').write_bytes(ES)
+            en=v.with_suffix('.eng.srt');en.write_bytes(EN)
+            db=sqlite3.connect(':memory:')
+            db.execute('create table media(id text, payload text)')
+            db.execute('create table plex_archive(id text primary key, checked_at text, status text)')
+            db.execute('insert into media values(?,?)',('abc',json.dumps([{'path':str(rel),'size':5,'video':True}])))
+            records=[('abc','1','a'*40,None,json.dumps({'title':'Movie','subtitle_status':'spanish'}))]
+            with patch.object(m,'ROOT',root),patch.object(m,'task_inventory',return_value={}),patch.object(m,'subtitle_language',identify):
+                m.archive_cycle(db,records,{},nas,None,None,{})
+            self.assertFalse(en.exists())
+            self.assertTrue(archived(nas,rel,sha(EN),len(EN)))
+            self.assertEqual(db.execute('select status from plex_archive').fetchone()[0],'archived')
+
+if __name__=='__main__': unittest.main()
