@@ -7,13 +7,13 @@ $python = (Get-Command python.exe -ErrorAction Stop).Source
 if (!(Test-Path -LiteralPath $entry -PathType Leaf) -or $task.Actions.Arguments -notlike '*moviehub_agent_v14.py*') {
     throw 'No se encontro la instalacion esperada de HP. No se cambio nada.'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/d7885e821e9fb476560f0e536d1174c1f3785a7d/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/b5f8c1ba32286ab67fbc30e5fec86cc4c6afac28/agent/'
 $files = @{
-    'subtitle_fallback.py' = '7debee17637a15b4005dc4e256b90a03cd7c7a208a99840736cfdfc58b1f3822'
+    'subtitle_fallback.py' = '1550d5f4dc1ad765a404ad553287f299c6706f4d37096c0f4d8c13391a17bd4e'
     'subtitle_translate.py' = '753993391060e2cf9f02fa27459b8207e92dd5e75e4e6958753c597372af1d48'
     'subtitle_job.py' = 'ad4fa0a5de201556192c844ebf7d9e42d15b25110a463046b61f0deca346ddea'
     'subtitle_worker.py' = '0fc556c247b0c9a51ffd3d3cb34e8303c9316ff1604df28ad140a6279be7dd92'
-    'test_subtitle_quality.py' = 'd3c82a69f790856ddec451465b4744d52335ffb37f49d606855a6eb1a5e41f7d'
+    'test_subtitle_quality.py' = 'c93b5003f3e6d3ee27a5d0c99bbc4fe67c1f258a7d9f16a51c53a97415ade261'
 }
 $dependencies = @{
     'subtitle_quality.py' = '42b738ad83e29c58d2f65c0d385522a0d692eec03637f61d8fd94311ca2d4f31'
@@ -58,12 +58,19 @@ try {
         & $python -m venv $venv
         if ($LASTEXITCODE -ne 0) { throw 'No se pudo crear el entorno de respaldo. El agente original sigue activo.' }
     }
-    Write-Host 'Instalando dependencias CPU en el entorno de respaldo (puede tardar varios minutos)...'
-    & $fallbackPython -m pip install --disable-pip-version-check --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch>=2.6,<3'
-    if ($LASTEXITCODE -ne 0) { throw 'No se pudo instalar PyTorch CPU. El agente original sigue activo.' }
-    & $fallbackPython -m pip install --disable-pip-version-check --no-cache-dir --index-url https://pypi.org/simple 'transformers>=4.51,<5' 'sentencepiece>=0.2' sacremoses
-    if ($LASTEXITCODE -ne 0) { throw 'No se pudo instalar Marian. El agente original sigue activo.' }
-    Write-Host 'Descargando el modelo ingles-espanol (aprox. 315 MB) y ejecutando una traduccion real de prueba...'
+    $env:PYTHON_COLORS = '0'
+    $env:NO_COLOR = '1'
+    & $fallbackPython -X utf8 -c "import importlib.util,sys; sys.exit(0 if all(importlib.util.find_spec(x) is not None for x in ['torch','transformers','sentencepiece','sacremoses','safetensors','huggingface_hub']) else 1)"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host 'Instalando las dependencias que falten del entorno aislado...'
+        & $fallbackPython -m pip install --disable-pip-version-check --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 'torch>=2.6,<3'
+        if ($LASTEXITCODE -ne 0) { throw 'No se pudo instalar PyTorch CPU. El agente original sigue activo.' }
+        & $fallbackPython -m pip install --disable-pip-version-check --no-cache-dir --index-url https://pypi.org/simple 'transformers>=4.51,<5' 'sentencepiece>=0.2' sacremoses
+        if ($LASTEXITCODE -ne 0) { throw 'No se pudo instalar Marian. El agente original sigue activo.' }
+    } else {
+        Write-Host 'Dependencias existentes verificadas. No se reinstalaran.'
+    }
+    Write-Host 'Descargando pesos SafeTensors oficiales (aprox. 312 MB), comprobando SHA256 y ejecutando una traduccion real...'
     $env:HF_HUB_DISABLE_TELEMETRY = '1'
     $env:HF_HUB_DISABLE_XET = '1'
     & $fallbackPython -X utf8 (Join-Path $stage 'subtitle_fallback.py') --setup
