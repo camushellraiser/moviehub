@@ -3,7 +3,7 @@ Keeps originals outside the media library; never touches video files."""
 import argparse, hashlib, json, os, tempfile, re
 from pathlib import Path
 from subtitle_translate import parse, translate, BatchQualityError
-from subtitle_quality import reasons, validate_pairs, QualityError
+from subtitle_quality import reasons, validate_pairs, QualityError, implicit_prefixed_question
 
 def atomic(path, data):
     fd,name=tempfile.mkstemp(prefix='.'+path.name+'.',suffix='.tmp',dir=path.parent)
@@ -111,6 +111,38 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
                 issues.pop(i,None)
             else:
                 issues[i]=flags
+    # A prior candidate rejected solely for question punctuation may become
+    # valid after a source-aware QA improvement. Recover it without another
+    # model call, only when the entire review matches the same source/version,
+    # exact cue and timing, and all current QA checks now pass.
+    if sparse and review_path.is_file():
+        try:
+            if review_path.stat().st_size>8*1024*1024:
+                raise ValueError('Oversized prior review')
+            review=json.loads(review_path.read_text(encoding='utf-8'))
+            valid=(isinstance(review,dict) and review.get('digest')==digest and
+                   review.get('checkpoint')==key and review.get('source_name')==source.name and
+                   review.get('total')==len(original) and isinstance(review.get('cues'),list))
+            if valid:
+                prior=review['cues']
+                indexes=[fix.get('index') for fix in prior if isinstance(fix,dict)]
+                valid=(len(indexes)==len(prior) and all(type(i) is int for i in indexes)
+                       and len(set(indexes))==len(indexes))
+                if valid:
+                    for fix in prior:
+                        i=fix['index']-1
+                        if not 0<=i<len(original) or done[i] is not None: continue
+                        if (fix.get('cue'),fix.get('timing'),fix.get('source'))!=original[i]: continue
+                        if fix.get('reasons')!=['extra_question']: continue
+                        candidate=fix.get('rejected_candidate')
+                        if (implicit_prefixed_question(original[i][2]) and isinstance(candidate,str)
+                                and candidate.count('?')==1 and not reasons(original[i][2],candidate)):
+                            done[i]=candidate
+                            issues.pop(i,None)
+                            print(f'Revision recuperada por sintaxis: {i+1}/{len(original)}',flush=True)
+        except (OSError,ValueError,TypeError,UnicodeError):
+            # A stale/malformed review isn't trusted; normal retries still work.
+            pass
     def save_progress():
         prefix=next((i for i,t in enumerate(done) if t is None),len(done))
         # Retain the contiguous prefix for safe rollback to a legacy agent.

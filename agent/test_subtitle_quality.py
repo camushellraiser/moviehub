@@ -424,4 +424,89 @@ class Tests(unittest.TestCase):
             self.assertEqual(source.read_bytes(),original)
             self.assertFalse(ck.exists())
 
+    def test_prefixed_implicit_questions_without_inventing_questions(self):
+        from subtitle_quality import implicit_prefixed_question
+        valid=[
+            ("So what's this secret", "Entonces, ¿cuál es este secreto?"),
+            ("So what’s this secret", "Entonces, ¿cuál es este secreto?"),
+            ("Well, what happened", "Bueno, ¿qué pasó?"),
+            ("Hey, where are you", "Oye, ¿dónde estás?"),
+            ("Okay, why did you", "Bien, ¿por qué lo hiciste?"),
+            ("But what about me", "Pero ¿y yo?"),
+            ("And who are you", "¿Y quién eres?"),
+            ("Well, can you help", "Bueno, ¿puedes ayudar?"),
+            ("So why not", "Entonces, ¿por qué no?"),
+            ("I mean, what happened", "Digo, ¿qué pasó?"),
+            ("So, are you ready", "Entonces, ¿estás listo?"),
+        ]
+        for source,target in valid:
+            with self.subTest(source=source):
+                self.assertTrue(implicit_prefixed_question(source))
+                self.assertNotIn('extra_question',reasons(source,target))
+                self.assertIn('extra_question',reasons(source,target+' ¿Y tú?'))
+        invalid=[
+            'So I know what','So what I mean','Well do it now',
+            'So what happened was','So what’s done is',
+            'Well, I am ready','Hey, Anna!', 'So this is secret',
+            '[so what happened]','Well what happened.',
+        ]
+        for source in invalid:
+            with self.subTest(source=source):
+                self.assertFalse(implicit_prefixed_question(source))
+                self.assertIn('extra_question',reasons(source,'¿Qué es eso?'))
+        self.assertIn('generic_question',reasons('So are you ready','¿Qué es eso?'))
+        self.assertIn('invented_question',reasons('[tense music]','¿Música?'))
+        with patch.object(subtitle_translate,'_translate_once',return_value=[valid[0][1]]):
+            self.assertEqual(subtitle_translate.translate([valid[0][0]]),[valid[0][1]])
+
+    def test_recover_last_question_from_exact_review_without_model(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); video=root/'film.mp4';video.write_bytes(b'video')
+            source=root/'English.srt';state=root/'state';state.mkdir()
+            phrase="So what's this secret";candidate="Entonces, ¿cuál es este secreto?"
+            lines=[(str(i+1),f'00:{i//60:02d}:{i%60:02d},000 --> 00:{i//60:02d}:{i%60:02d},900',
+                    phrase if i==1619 else 'Hello!') for i in range(2207)]
+            source.write_text('\n\n'.join('\n'.join(x) for x in lines)+'\n',encoding='utf-8')
+            raw=source.read_bytes();digest=hashlib.sha256(raw).hexdigest()
+            key=hashlib.sha256(str(source.resolve()).encode()).hexdigest()
+            ck=state/(key+'.json');slots=['¡Hola!']*2207;slots[1619]=None
+            ck.write_text(json.dumps(dict(version=2,digest=digest,translated=slots[:1619],slots=slots,review={})),encoding='utf-8')
+            review=state/'quality-review'/(key+'.json');review.parent.mkdir()
+            report=dict(digest=digest,checkpoint=key,source_name=source.name,total=2207,accepted=2206,
+                cues=[dict(index=1620,cue=lines[1619][0],timing=lines[1619][1],source=phrase,
+                           reasons=['extra_question'],rejected_candidate=candidate)])
+            review.write_text(json.dumps(report),encoding='utf-8')
+            with patch('subtitle_job.translate',side_effect=AssertionError('No model needed')):
+                process(video,source,state)
+            output=decode_srt(video.with_suffix('.es-MX.srt').read_bytes())
+            self.assertEqual(len(output),2207)
+            self.assertEqual(output[1619][2],candidate)
+            self.assertTrue(all(x[2]=='¡Hola!' for i,x in enumerate(output) if i!=1619))
+            self.assertEqual(source.read_bytes(),raw)
+            self.assertFalse(review.exists());self.assertFalse(ck.exists())
+
+    def test_recovery_ignores_mismatched_or_multiply_flagged_report(self):
+        for tamper in ('digest','timing','reason','candidate','source'):
+            with self.subTest(tamper=tamper),tempfile.TemporaryDirectory() as d:
+                root=Path(d);video=root/'film.mp4';video.write_bytes(b'video')
+                source=root/'English.srt';state=root/'state';state.mkdir()
+                phrase="So what's this secret";candidate="Entonces, ¿cuál es este secreto?"
+                raw=srt(phrase);source.write_bytes(raw);digest=hashlib.sha256(raw).hexdigest()
+                key=hashlib.sha256(str(source.resolve()).encode()).hexdigest()
+                (state/(key+'.json')).write_text(json.dumps(dict(version=2,digest=digest,translated=[],slots=[None],review={})),encoding='utf-8')
+                review=state/'quality-review'/(key+'.json');review.parent.mkdir()
+                original=decode_srt(raw)[0]
+                fix=dict(index=1,cue=original[0],timing=original[1],source=phrase,
+                         reasons=['extra_question'],rejected_candidate=candidate)
+                report=dict(digest=digest,checkpoint=key,source_name=source.name,total=1,accepted=0,cues=[fix])
+                if tamper=='digest': report['digest']='wrong'
+                if tamper=='timing': fix['timing']='wrong'
+                if tamper=='reason': fix['reasons']=['extra_question','repetition']
+                if tamper=='candidate': fix['rejected_candidate']=candidate+' ¿Y tú?'
+                if tamper=='source': fix['source']='wrong'
+                review.write_text(json.dumps(report),encoding='utf-8')
+                with patch('subtitle_job.translate',return_value=[candidate]) as translator:
+                    process(video,source,state)
+                    translator.assert_called_once_with([phrase])
+
 if __name__=='__main__':unittest.main()

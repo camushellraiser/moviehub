@@ -26,6 +26,62 @@ GENERIC_QUESTIONS={'que es eso','que es esto','que pasa','que quieres','que quie
                    'que','que me pasa','que haces'}
 QUESTION_WORDS={'what','why','where','how','who','when','which','whom','whose'}
 QUESTION_START=QUESTION_WORDS|{'is','are','am','was','were','do','does','did','can','could','will','would','shall','should','have','has','had','may','might','must'}
+# A dialogue opener is not part of the interrogative clause. Recognize only
+# narrowly defined openers followed by interrogative syntax, not a WH word
+# somewhere in a statement (e.g. "So I know what" or "So what I mean").
+QUESTION_OPENERS=(
+    ('all','right'),('i','mean'),('you','know'),
+    ('so',),('well',),('and',),('but',),('oh',),('hey',),
+    ('ok',),('okay',),('now',),('then',),('wait',),('look',),('listen',),
+)
+QUESTION_AUX=QUESTION_START-QUESTION_WORDS
+QUESTION_SUBJECTS={'i','you','he','she','it','we','they','there','this','that','these','those'}
+WH_SUBJECT_VERBS={'happened','happens','came','comes','went','goes','called','died','won','left','said','knows','cares','matters','changed','broke','fell'}
+
+def implicit_prefixed_question(source):
+    """One likely question missing punctuation, after conversational openers.
+
+    This is a constrained syntax check, not a general semantic evaluator.
+    Explicit question punctuation and existing direct-question rules remain
+    independent; embedded clauses and imperatives do not get an allowance.
+    """
+    if not isinstance(source,str) or '?' in source or '\n' in source or '\r' in source:
+        return False
+    raw=re.sub(r'<[^>]*>','',source).strip().lower().replace('’',"'")
+    if not raw or raw.endswith(('.', '!', ';')) or ANNOTATION.fullmatch(raw):
+        return False
+    if re.search(r'[.!?;:]',raw):
+        return False
+    tokens=re.findall(r"[a-z]+(?:'[a-z]+)?",raw)
+    consumed=False
+    for _ in range(3):
+        prefix=next((p for p in QUESTION_OPENERS if tokens[:len(p)]==list(p)),None)
+        if prefix is None: break
+        consumed=True
+        tokens=tokens[len(prefix):]
+    if not consumed or not tokens: return False
+    first=tokens[0]
+    if "'" in first:
+        stem,ending=first.split("'",1)
+        # Exclude common embedded predicate fragments ("what's done is").
+        if len(tokens)>=3 and tokens[2] in ('is','was','are','were'): return False
+        return stem in QUESTION_WORDS and ending in ('s','re','d','ll','ve') and len(tokens)>1
+    if first in QUESTION_WORDS:
+        if len(tokens)==1: return True
+        second=tokens[1]
+        if second in QUESTION_AUX: return True
+        if second in WH_SUBJECT_VERBS:
+            return not (len(tokens)>=3 and tokens[2] in ('is','was','are','were'))
+        if first in ('what','how') and second=='about': return True
+        if first=='why' and second=='not': return True
+        return False
+    if first in QUESTION_AUX and len(tokens)>=2 and tokens[1] in QUESTION_SUBJECTS:
+        # "Well, do it" is an imperative, not an interrogative.
+        if first in ('do','have') and tokens[1] in ('it','this','that','these','those'):
+            return False
+        return True
+    return False
+
 def normalized(text):
     return ' '.join(re.findall(r'[^\W_]+', ''.join(c for c in unicodedata.normalize('NFKD',text.casefold()) if not unicodedata.combining(c)), re.UNICODE))
 
@@ -275,7 +331,8 @@ def reasons(source,target):
             # bracketed paraphrase may be valid, so don't require exact wording.
         if len(sw)<=5 and len(source)<=45:
             allowed_questions=source.count('?')
-            if sw and sw[0] in QUESTION_START: allowed_questions=max(1,allowed_questions)
+            if sw and (sw[0] in QUESTION_START or implicit_prefixed_question(source)):
+                allowed_questions=max(1,allowed_questions)
             if target.count('?')>allowed_questions:
                 flags.append('extra_question')
             if normalized(target) in GENERIC_QUESTIONS and not QUESTION_WORDS.intersection(sw):
