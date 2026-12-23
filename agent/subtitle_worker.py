@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import time
+import threading
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -11,6 +12,10 @@ from bitcomet_details import ROOT, completed_details, completed_files, retire_on
 from subtitle_job import process, decode_srt, prepare_language_pair, finish_language_pair, atomic
 from subtitle_quality import QualityError
 import requests
+
+# langdetect initializes a shared profile factory lazily. NAS checks and
+# subtitle workers must not observe a partially initialized factory.
+LANGUAGE_LOCK=threading.Lock()
 
 def name_hint(path):
     name=unicodedata.normalize('NFKD',path.stem).encode('ascii','ignore').decode().lower()
@@ -24,18 +29,19 @@ def name_hint(path):
 def subtitle_language(blocks):
     from langdetect import detect_langs, DetectorFactory
     from langdetect.lang_detect_exception import LangDetectException
-    DetectorFactory.seed=0
     step=max(1,len(blocks)//100)
     sample=' '.join(re.sub(r'<[^>]+>','',b[2]) for b in blocks[::step][:100])
     if sum(c.isalpha() for c in sample)<80:
         return None
     try:
-        result=detect_langs(sample)
+        with LANGUAGE_LOCK:
+            DetectorFactory.seed=0
+            result=detect_langs(sample)
     except LangDetectException:
         return None
     return result[0].lang if result and result[0].prob>=0.85 else None
 
-def select_subtitle(video, subs, identify=subtitle_language):
+def select_subtitle(video, subs, identify=subtitle_language, preferred=None):
     """Rank real SRT contents, using filename hints only as tie-breakers."""
     candidates=[]
     uncertain_spanish=False
@@ -50,7 +56,7 @@ def select_subtitle(video, subs, identify=subtitle_language):
         if lang not in ('es','en'):
             uncertain_spanish |= lang is None and spanish_hint
             continue
-        score=(lang!='es',forced,not latin if lang=='es' else False,
+        score=(lang!='es',lang=='en' and preferred is not None and source!=preferred,forced,not latin if lang=='es' else False,
                source.parent!=video.parent,-len(blocks),str(source).casefold())
         candidates.append((score,source,lang,len(blocks)))
     if not candidates:
@@ -60,6 +66,34 @@ def select_subtitle(video, subs, identify=subtitle_language):
     if best[2]=='en' and uncertain_spanish:
         return None,'review_language'
     return best[1:],None
+
+def checkpoint_source(subs,state):
+    """Find one exact previous translation, not a guess from a filename.
+
+    An existing checkpoint alone is not proof of language or task identity;
+    the caller must also verify a resume marker before using it as such.
+    """
+    found=[]
+    for source in sorted(set(subs)):
+        try:
+            source=source.resolve(strict=True)
+            raw=source.read_bytes()
+            blocks=decode_srt(raw)
+            digest=hashlib.sha256(raw).hexdigest()
+            key=hashlib.sha256(str(source).encode()).hexdigest()
+            path=state/(key+'.json')
+            if not path.is_file() or path.stat().st_size>16*1024*1024: continue
+            saved=json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(saved,dict) or saved.get('digest')!=digest: continue
+            slots=saved.get('slots',saved.get('translated')) if saved.get('version')==2 else saved.get('translated')
+            if not isinstance(slots,list) or len(slots)>len(blocks): continue
+            if saved.get('version')==2 and len(slots)!=len(blocks): continue
+            if any(x is not None and (not isinstance(x,str) or not x.strip()) for x in slots): continue
+            count=sum(x is not None for x in slots)
+            found.append((source,blocks,count,digest))
+        except (OSError,ValueError,TypeError,UnicodeError):
+            continue
+    return found[0] if len(found)==1 else None
 
 class SubtitleWorker:
     def __init__(self,password):
@@ -110,10 +144,14 @@ class SubtitleWorker:
         return self.state/'resume'/(task+'.json')
     def clear_resume(self,task):
         self.resume_marker(task).unlink(missing_ok=True)
-    def mark_resume(self,task,infohash):
+    def mark_resume(self,task,infohash,source=None):
         path=self.resume_marker(task)
         path.parent.mkdir(parents=True,exist_ok=True)
-        atomic(path,json.dumps({'task':str(task),'infohash':str(infohash).lower()}))
+        data={'task':str(task),'infohash':str(infohash).lower()}
+        if source is not None:
+            source=Path(source).resolve(strict=True)
+            data.update(source=str(source),digest=hashlib.sha256(source.read_bytes()).hexdigest())
+        atomic(path,json.dumps(data))
     def busy_for(self,task):
         return self.active_task==str(task) and self.future is not None and not self.future.done()
     def journals_for(self,task):
@@ -199,6 +237,14 @@ class SubtitleWorker:
             self.journal_retry[journal]=time.monotonic()+300
             if task: self.seen.add(task)
             logging.exception('Subtitle replacement paused safely; will retry')
+    def defer_resume(self,task,status,checkpoint=None):
+        previous=self.progress.get(task,{})
+        done,total=(checkpoint[2],len(checkpoint[1])) if checkpoint else (previous.get('subtitle_done',0),previous.get('subtitle_total',0))
+        self.report(task,status,done,total)
+        self.retry_at[task]=time.monotonic()+60
+        self.seen.discard(task)
+        logging.warning('Pending subtitle source unavailable or uncertain; automatic retry')
+
     def run(self,task):
         with requests.Session() as local:
             local.trust_env=False
@@ -209,10 +255,15 @@ class SubtitleWorker:
                 self.seen.discard(task)
                 return
             marker=self.resume_marker(task)
+            resuming=False
+            previous={}
             if marker.exists():
                 try:
                     previous=json.loads(marker.read_text(encoding='utf-8'))
-                    if previous.get('infohash')!=str(details['infohash']).lower(): self.clear_resume(task)
+                    h=str(details['infohash']).lower()
+                    resuming=(re.fullmatch(r'[0-9a-f]{40}',h) is not None and
+                              isinstance(previous,dict) and previous.get('task')==str(task) and previous.get('infohash')==h)
+                    if not resuming: self.clear_resume(task)
                 except (OSError,ValueError): self.clear_resume(task)
             files=completed_files(local,self.password,task,details['folder'])
             videos=[p for p in files if p.suffix.lower() in ('.mp4','.mkv','.avi')]
@@ -223,15 +274,44 @@ class SubtitleWorker:
                     self.retry_at[task]=time.monotonic()+60
                     self.seen.discard(task)
                 return
+            # A live completed-file listing may briefly omit the original.
+            # Only recover an unlisted local SRT with an exact prior checkpoint
+            # within the verified task folder, and a matching resume marker.
+            checkpoint=checkpoint_source(subs,self.state)
+            if not checkpoint and resuming:
+                folder=Path(details['folder']).resolve()
+                candidates=[]
+                for candidate in folder.rglob('*.srt'):
+                    if not candidate.is_symlink() and candidate.is_file() and candidate.resolve().is_relative_to(folder):
+                        candidates.append(candidate.resolve())
+                    if len(candidates)>128: break
+                if len(candidates)<=128:
+                    checkpoint=checkpoint_source(candidates,self.state)
+                    if checkpoint and checkpoint[0] not in subs: subs.append(checkpoint[0])
             if not subs:
-                self.report(task,'no_subtitles')
-                self.clear_resume(task)
+                if resuming:
+                    self.defer_resume(task,'waiting_files')
+                else:
+                    self.report(task,'no_subtitles')
                 return
             video=videos[0]
-            selected,status=select_subtitle(video,subs)
+            # New markers bind the verified English source itself, not merely
+            # the task. Legacy markers require fresh positive language evidence.
+            # Do not override an explicit conflicting language classification.
+            source_bound=(resuming and checkpoint and previous.get('source')==str(checkpoint[0])
+                          and previous.get('digest')==checkpoint[3])
+            def identify(blocks):
+                detected=subtitle_language(blocks)
+                if detected is None and source_bound and blocks==checkpoint[1]:
+                    return 'en'
+                return detected
+            selected,status=select_subtitle(video,subs,identify=identify,
+                                          preferred=checkpoint[0] if checkpoint else None)
             if not selected:
-                self.report(task,status)
-                self.clear_resume(task)
+                if resuming or checkpoint:
+                    self.defer_resume(task,'queued_retry',checkpoint)
+                else:
+                    self.report(task,status)
                 return
             source,language,count=selected
             english=None
@@ -242,7 +322,7 @@ class SubtitleWorker:
                     if candidate==source: continue
                     try:
                         blocks=decode_srt(candidate.read_bytes())
-                        if subtitle_language(blocks)=='en':
+                        if identify(blocks)=='en':
                             english_candidates.append((name_hint(candidate)[2],candidate.parent!=video.parent,-len(blocks),str(candidate),candidate))
                     except (OSError,ValueError,UnicodeError):
                         continue
@@ -252,13 +332,13 @@ class SubtitleWorker:
                 english=source
                 key=hashlib.sha256((str(source)+':'+hashlib.sha256(source.read_bytes()).hexdigest()).encode()).hexdigest()
                 spanish=self.state/'staged'/(key+'.srt')
-                self.mark_resume(task,details['infohash'])
+                self.mark_resume(task,details['infohash'],source)
                 process(video,source,self.state,False,
                         lambda status,done,total:self.report(task,status,done,total),
                         allowed_root=details['folder'],output_path=spanish)
             try:
                 journal=prepare_language_pair(video,english,spanish,details['folder'],ROOT,self.state,
-                    task,details['infohash'],subtitle_language,generated=(language=='en'),archive_english=True)
+                    task,details['infohash'],identify,generated=(language=='en'),archive_english=True)
             except QualityError:
                 raise
             except Exception:

@@ -509,4 +509,68 @@ class Tests(unittest.TestCase):
                     process(video,source,state)
                     translator.assert_called_once_with([phrase])
 
+
+    def test_worker_recovers_checkpoint_after_language_detection_failure(self):
+        import importlib.util,sys,types
+        from unittest.mock import MagicMock
+        bitcomet=types.ModuleType('bitcomet_details')
+        for key in ('ROOT','completed_details','completed_files','retire_only'):
+            setattr(bitcomet,key,None)
+        requests=types.ModuleType('requests');requests.Session=MagicMock()
+        for name in ('ConnectionError','Timeout','HTTPError'):
+            setattr(requests,name,type(name,(Exception,),{}))
+        spec=importlib.util.spec_from_file_location('test_resume_worker',Path(__file__).with_name('subtitle_worker.py'))
+        module=importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules,{'bitcomet_details':bitcomet,'requests':requests}):
+            spec.loader.exec_module(module)
+        # Exercise both an old marker already lost by the previous worker and
+        # a new marker whose source is cryptographically bound.
+        for mode in ('lost_marker','legacy_marker','bound_marker','omitted_from_listing','changed_source','different_torrent','conflicting_language'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as d:
+                root=Path(d)/'movies';folder=root/'movie';folder.mkdir(parents=True)
+                video=folder/'film.mp4';video.write_bytes(b'video')
+                source=folder/'Subs'/'English.srt';source.parent.mkdir()
+                state=Path(d)/'state';state.mkdir()
+                phrase="So what's this secret";candidate="Entonces, ¿cuál es este secreto?"
+                original=[('1','00:00:01,000 --> 00:00:02,000','Hello!'),
+                          ('2','00:00:02,000 --> 00:00:03,000',phrase),
+                          ('3','00:00:03,000 --> 00:00:04,000','Goodbye.')]
+                source.write_text('\n\n'.join('\n'.join(b) for b in original)+'\n',encoding='utf-8')
+                raw=source.read_bytes();digest=hashlib.sha256(raw).hexdigest()
+                key=hashlib.sha256(str(source.resolve()).encode()).hexdigest()
+                ck=state/(key+'.json');slots=['¡Hola!',None,'Adiós.']
+                ck.write_text(json.dumps(dict(version=2,digest=digest,translated=slots[:1],slots=slots,review={})),encoding='utf-8')
+                report=state/'quality-review'/(key+'.json');report.parent.mkdir()
+                report.write_text(json.dumps(dict(digest=digest,checkpoint=key,source_name=source.name,total=3,accepted=2,
+                    cues=[dict(index=2,cue=original[1][0],timing=original[1][1],source=phrase,
+                               reasons=['extra_question'],rejected_candidate=candidate)])),encoding='utf-8')
+                worker=module.SubtitleWorker('dummy');worker.state=state
+                self.addCleanup(worker.pool.shutdown)
+                if mode!='lost_marker':
+                    worker.mark_resume('1','a'*40,source if mode!='legacy_marker' else None)
+                if mode=='changed_source': source.write_bytes(raw.replace(b'Hello!',b'Changed'))
+                fingerprint='b'*40 if mode=='different_torrent' else 'a'*40
+                listed=[video] if mode=='omitted_from_listing' else [video,source]
+                def identify(blocks):
+                    if blocks[0][2]=='¡Hola!': return 'es'
+                    return 'fr' if mode=='conflicting_language' else None
+                with patch.object(module,'ROOT',root),patch.object(module,'completed_details',return_value={'folder':folder,'infohash':fingerprint}),patch.object(module,'completed_files',return_value=listed),patch.object(module,'retire_only') as retire,patch.object(module,'subtitle_language',side_effect=identify) as detector,patch('subtitle_job.translate',side_effect=AssertionError('No retranslation required')):
+                    worker.seen.add('1');worker.run('1')
+                    if mode in ('lost_marker','legacy_marker'):
+                        self.assertEqual(worker.progress['1'],{'subtitle_status':'queued_retry','subtitle_done':2,'subtitle_total':3})
+                        self.assertTrue(ck.exists());self.assertTrue(source.exists());retire.assert_not_called()
+                        self.assertNotIn('1',worker.seen)
+                        detector.side_effect=lambda blocks:'es' if blocks[0][2]=='¡Hola!' else 'en'
+                        worker.run('1')
+                    elif mode in ('changed_source','different_torrent','conflicting_language'):
+                        self.assertEqual(worker.progress['1']['subtitle_status'],'queued_retry')
+                        self.assertTrue(source.exists());self.assertTrue(ck.exists());retire.assert_not_called()
+                        self.assertFalse(video.with_suffix('.spa.srt').exists())
+                        continue
+                    self.assertEqual(worker.progress['1'],{'subtitle_status':'replaced','subtitle_done':3,'subtitle_total':3})
+                    self.assertEqual(decode_srt(video.with_suffix('.spa.srt').read_bytes())[1][2],candidate)
+                    self.assertEqual(video.with_suffix('.eng.srt.backup').read_bytes(),raw)
+                    self.assertFalse(ck.exists());self.assertFalse(report.exists());self.assertFalse(worker.resume_marker('1').exists())
+                    retire.assert_called_once()
+
 if __name__=='__main__':unittest.main()
