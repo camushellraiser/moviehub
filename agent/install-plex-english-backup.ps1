@@ -7,12 +7,12 @@ $python = (Get-Command python.exe -ErrorAction Stop).Source
 if (!(Test-Path -LiteralPath $entry -PathType Leaf) -or $task.Actions.Arguments -notlike '*moviehub_agent_v14.py*') {
     throw 'No se encontro la instalacion esperada de HP. No se cambio nada.'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/09b588511111434b3fc6e92ec3724505f67e04af/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/693ec9f27e80a486c2aef05619cc2699d59828c0/agent/'
 $files = @{
-    'subtitle_quality.py' = '7bc8c8df54910816556040bc4a6f34800fad69e241ba0b55d3f44d89420e1fc8'
+    'subtitle_quality.py' = 'c4a0e641c58547d3f54928f3c9faa1396d316eb7c329088224dc946fc0ead6d6'
     'subtitle_translate.py' = 'c6047a9d6c7c5d361682a94beef61dff4aa05fa96f28a5ffdb11e51bec0ba226'
-    'test_subtitle_quality.py' = 'd435ee8f0aa006b6a7ac8b01e883cd7d4a4825ca08860c32c73e7a0e05b57f77'
-    'subtitle_job.py' = '9f828e027ca87b752594b42fe4663f509fef3a6f018a3271356a9188c31bdc6d'
+    'test_subtitle_quality.py' = '578acad31b4b5acef4093bd4c96ab7a7764e8746cab4ef281c65abbc83389a62'
+    'subtitle_job.py' = 'b70d7ee43dcac3b1acf616632ff44c4267fad960839e505a8e334408caf830ea'
     'subtitle_worker.py' = '14b74f96b25b579db6834296ea8353ad21c26e1e0fc238b82a3d348802e9679f'
     'moviehub_synology.py' = '0938d157d52a098f0b3ae025908098f716c076eb09caf7b1b45eabfc100f6080'
     'moviehub_plex_backup.py' = '1ffd4dec36d98fa0510d92473bad94ed51bd313caff421e055e25ef36f9246d0'
