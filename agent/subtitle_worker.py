@@ -16,6 +16,8 @@ import requests
 # langdetect initializes a shared profile factory lazily. NAS checks and
 # subtitle workers must not observe a partially initialized factory.
 LANGUAGE_LOCK=threading.Lock()
+# Retry unresolved cues with capped backoff; never loop every few seconds.
+QUALITY_RETRY_DELAYS=(60,120,900,3600,14400,21600)
 
 def name_hint(path):
     name=unicodedata.normalize('NFKD',path.stem).encode('ascii','ignore').decode().lower()
@@ -129,7 +131,8 @@ class SubtitleWorker:
             return
         # Prefer interrupted translations before newly completed tasks.
         # Markers contain only the local task ID and its verified infohash.
-        rows=sorted(rows,key=lambda row:not self.resume_marker(str(row['task_id'])).is_file())
+        rows=sorted(rows,key=lambda row:(str(row['task_id']) in self.quality_retries,
+                    not self.resume_marker(str(row['task_id'])).is_file()))
         for row in rows:
             if float(row.get('progress',0))!=100: continue
             task=str(row['task_id'])
@@ -168,7 +171,7 @@ class SubtitleWorker:
         task=str(task)
         if self.busy_for(task): raise ValueError('Subtitle processing is already active')
         previous=self.progress.get(task,{})
-        if previous.get('subtitle_status') not in ('error','waiting','auth_error','replacement_waiting','replacement_review','waiting_files','review_language'):
+        if previous.get('subtitle_status') not in ('error','waiting','auth_error','replacement_waiting','replacement_review','waiting_files','review_language','queued_retry'):
             raise ValueError('No retryable subtitle state')
         for journal in self.journals_for(task): self.journal_retry.pop(journal,None)
         self.seen.discard(task)
@@ -184,15 +187,12 @@ class SubtitleWorker:
         except QualityError:
             previous=self.progress.get(task,{})
             attempt=self.quality_retries.get(task,0)
-            if attempt<2:
-                self.quality_retries[task]=attempt+1
-                self.retry_at[task]=time.monotonic()+60*(attempt+1)
-                self.seen.discard(task)
-                self.report(task,'queued_retry',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
-                logging.warning('Subtitle QA recovery retry %d/2 scheduled',attempt+1)
-            else:
-                self.report(task,'error',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
-                logging.exception('Subtitle quality still requires review after bounded recovery')
+            delay=QUALITY_RETRY_DELAYS[min(attempt,len(QUALITY_RETRY_DELAYS)-1)]
+            self.quality_retries[task]=min(attempt+1,len(QUALITY_RETRY_DELAYS))
+            self.retry_at[task]=time.monotonic()+delay
+            self.seen.discard(task)
+            self.report(task,'queued_retry',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
+            logging.warning('Subtitle QA unresolved; next automatic retry in %d seconds. Other films may proceed.',delay)
         except (requests.ConnectionError,requests.Timeout,requests.HTTPError) as exc:
             # A short outage must not discard the checkpoint or block other jobs.
             previous=self.progress.get(task,{})

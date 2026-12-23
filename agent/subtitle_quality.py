@@ -136,6 +136,107 @@ def known_equivalent_sequence(source):
     return speaker+opening+body+ending
 
 
+# Small, composable grammar for short spoken utterances. Every part must
+# be known: never extrapolate a translation of an arbitrary sentence.
+DISCOURSE_WORDS = {
+    'um':'eh', 'uh':'eh', 'erm':'eh', 'er':'eh', 'hmm':'mmm', 'hm':'mmm',
+    'mm':'mmm', 'mhm':'ajá', 'uh-huh':'ajá', 'mm-hm':'ajá', 'mm-hmm':'ajá',
+    'huh':'eh', 'oh':'ah', 'ah':'ah', 'wow':'vaya', 'whoa':'vaya',
+    'well':'bueno', 'hey':'oye', 'please':'por favor',
+    'what':'qué', 'why':'por qué', 'who':'quién', 'where':'dónde',
+    'when':'cuándo', 'how':'cómo',
+}
+INTERRUPTED_QUESTIONS = {
+    'wha':'qué','what':'qué','why':'por qué','who':'quién',
+    'wher':'dónde','where':'dónde','when':'cuándo','how':'cómo',
+}
+SPEAKER_MARKER = re.compile(r'^[-–—][ \t]+')
+
+def speaker_turns(text):
+    """Explicit speaker changes; ordinary unmarked line wrapping is not a turn."""
+    if not isinstance(text,str) or '\n' not in text:
+        return None
+    lines=[line.strip() for line in text.splitlines()]
+    if len(lines)<2 or not lines[0] or not all(SPEAKER_MARKER.match(line) for line in lines[1:]):
+        return None
+    return [SPEAKER_MARKER.sub('',line,count=1) for line in lines]
+
+def split_sentences(text):
+    """Conservative boundaries for independent dialogue recovery."""
+    parts=[]
+    current=''
+    for part in re.split(r'(?<=[.!?…])[ \t]+',text.strip()):
+        current=(current+' '+part).strip() if current else part
+        # Do not split common titles, initials, or abbreviated words.
+        if re.search(r'(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|etc|vs|e\.g|i\.e)\.|\b[A-Z]\.)$',current,re.I):
+            continue
+        if current: parts.append(current)
+        current=''
+    if current: parts.append(current)
+    return parts
+
+def _known_conversation_sentence(source):
+    raw=source.strip()
+    if not raw: return None
+    # Genuine interruptions such as "Wha--?" aren't made-up questions.
+    cut=re.fullmatch(r'([a-z]+)(?:--+|[-–—])\?',raw,re.I)
+    if cut and cut[1].casefold() in INTERRUPTED_QUESTIONS:
+        body=INTERRUPTED_QUESTIONS[cut[1].casefold()]
+        return '¿'+body.capitalize()+'...?'
+    ending_match=re.search(r'(?:\.{2,}|…+|[!?]|\.)$',raw)
+    ending=ending_match.group() if ending_match else ''
+    body=raw[:-len(ending)].strip() if ending else raw
+    if ending.startswith('..') or '…' in ending: ending='...'
+    if not body: return None
+    # A repeated equivalent expression may contain a different number of
+    # words in the two languages; preserve the number of utterances.
+    sequence=known_equivalent_sequence(raw)
+    if sequence is not None: return sequence
+    pieces=re.split(r'([,;])',body)
+    if len(pieces)>15: return None
+    output=[]
+    for i,part in enumerate(pieces):
+        if i%2:
+            output.append(part+' ')
+            continue
+        token=' '.join(part.casefold().split())
+        translated=next((canonical for en,_,canonical in SHORT_EQUIVALENTS if token in en),None)
+        if translated is None: translated=DISCOURSE_WORDS.get(token)
+        if translated is None: return None
+        # A standalone WH word is a question only when the source explicitly is.
+        if token in QUESTION_WORDS and ending!='?': return None
+        output.append(translated.capitalize() if i==0 else translated)
+    opening={'?':'¿','!':'¡'}.get(ending,'')
+    return opening+''.join(output)+ending
+
+def known_conversational_dialogue(source):
+    """Translate a fully parsed short utterance, punctuation and turns intact.
+
+    Mixed interjections, repetitions, ellipses, and interrupted questions
+    are compositional, not movie-specific exceptions. Unknown parts fail
+    closed and go through independent neural translation instead.
+    """
+    if not isinstance(source,str) or not 0<len(source)<=180:
+        return None
+    lines=source.splitlines()
+    if not 1<=len(lines)<=4: return None
+    output=[]
+    count=0
+    for line in lines:
+        line=line.strip()
+        marker=SPEAKER_MARKER.match(line)
+        prefix='- ' if marker else ''
+        if marker: line=line[marker.end():]
+        parts=split_sentences(line)
+        if not parts: return None
+        count+=len(parts)
+        if count>10: return None
+        translated=[_known_conversation_sentence(part) for part in parts]
+        if any(x is None for x in translated): return None
+        output.append(prefix+' '.join(translated))
+    return '\n'.join(output)
+
+
 # Known sound labels are translated deterministically; other labels still go through QA.
 SOUNDS={
     'ethereal music': 'música etérea',
@@ -322,6 +423,17 @@ def reasons(source,target):
                 if 'repetition' not in flags: flags.append('repetition')
                 break
     if source is not None:
+        turns=speaker_turns(source)
+        if turns:
+            translated_turns=speaker_turns(target)
+            if translated_turns is None or len(turns)!=len(translated_turns):
+                flags.append('speaker_turn_lost')
+            else:
+                for original_turn,translated_turn in zip(turns,translated_turns):
+                    flags.extend(reasons(original_turn,translated_turn))
+            # Whole-cue short-text heuristics can confuse different speakers.
+            # All critical global checks above and every turn's QA still run.
+            return list(dict.fromkeys(flags))
         if ANNOTATION.fullmatch(source.strip()):
             if not ANNOTATION.fullmatch(target.strip()):
                 flags.append('annotation_lost')
@@ -335,7 +447,8 @@ def reasons(source,target):
                 allowed_questions=max(1,allowed_questions)
             if target.count('?')>allowed_questions:
                 flags.append('extra_question')
-            if normalized(target) in GENERIC_QUESTIONS and not QUESTION_WORDS.intersection(sw):
+            if (normalized(target) in GENERIC_QUESTIONS and not QUESTION_WORDS.intersection(sw)
+                    and known_conversational_dialogue(source)!=target.strip()):
                 flags.append('generic_question')
             if len(tw)>max(8,len(sw)*3+2):
                 flags.append('short_expansion')
@@ -345,7 +458,11 @@ def reasons(source,target):
             def whole_repeats(tokens):
                 return max((longest_run(tokens,n) for n in range(1,min(5,len(tokens))+1)
                             if n*longest_run(tokens,n)==len(tokens)),default=1)
-            if whole_repeats(tw)>max(1,whole_repeats(sw),equivalent_allowance or 1):
+            # A repeated phrase followed by a filler/sentence fragment is
+            # still genuine repetition. Compare a real run in the original,
+            # rather than insisting that the entire cue is identical.
+            source_repeats=max((longest_run(sw,n) for n in range(1,min(5,len(sw))+1)),default=1)
+            if whole_repeats(tw)>max(1,whole_repeats(sw),source_repeats,equivalent_allowance or 1):
                 flags.append('duplicated_short_cue')
     return list(dict.fromkeys(flags))
 

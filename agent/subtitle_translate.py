@@ -3,7 +3,8 @@ import argparse
 import json
 import re
 from pathlib import Path
-from subtitle_quality import QualityError, reasons, known_annotation, known_equivalent_sequence, validate_pairs
+from subtitle_quality import (QualityError, reasons, known_annotation, known_equivalent_sequence,
+    known_conversational_dialogue, split_sentences, speaker_turns, SPEAKER_MARKER, validate_pairs)
 from subtitle_fallback import candidates as fallback_candidates
 
 TIMING = re.compile(r'^\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}.*$')
@@ -85,7 +86,7 @@ def known_cue(source):
     return None
 
 def deterministic_cue(source):
-    for candidate in (known_annotation(source), known_equivalent_sequence(source), known_cue(source)):
+    for candidate in (known_annotation(source), known_equivalent_sequence(source), known_cue(source), known_conversational_dialogue(source)):
         if candidate is not None and not reasons(source,candidate):
             return candidate
     return None
@@ -129,28 +130,59 @@ def _translate_once(batch, retry=False):
     if len(result)!=len(batch) or any(not x.strip() or re.search(r'\n\s*\n',x) for x in result): raise ValueError('Invalid translation')
     return result
 
-def _recover_segments(source):
-    # Preserve dialogue lines and punctuation, translate each smaller segment
-    # independently. Never concatenate an unvalidated part.
-    groups=[re.split(r'(?<=[.!?]) +',line.strip()) for line in source.splitlines()]
-    if sum(map(len,groups))<2 or sum(map(len,groups))>8:
+def _recover_segments(source,primary=True):
+    """Reconstruct explicit turns and sentences via both engines.
+
+    All independently translated parts must pass QA; the combined subtitle
+    must also pass QA against the original cue. No timestamps are changed.
+    """
+    groups=[split_sentences(line) for line in source.splitlines()]
+    count=sum(map(len,groups))
+    if not 2<=count<=8 or any(not group for group in groups):
         return None
-    result=[]
+    parts=[]
+    marks=[]
     for group in groups:
-        translated=[]
         for part in group:
-            if not part.strip(): return None
-            candidate=deterministic_cue(part)
-            if candidate is None:
-                try:
-                    candidate=_translate_once([part],retry=True)[0]
-                except ValueError:
-                    return None
-            if reasons(part,candidate): return None
-            translated.append(candidate)
-        result.append(' '.join(translated))
+            marker=SPEAKER_MARKER.match(part)
+            marks.append(bool(marker))
+            parts.append(part[marker.end():] if marker else part)
+    translated=translate(parts,recover=False,primary=primary)
+    rebuilt=[]
+    for part,has_marker,candidate in zip(parts,marks,translated):
+        if '\n' in candidate or '\r' in candidate:
+            return None
+        candidate=candidate.strip()
+        if has_marker: candidate=SPEAKER_MARKER.sub('',candidate,count=1)
+        if reasons(part,candidate): return None
+        rebuilt.append(('- ' if has_marker else '')+candidate)
+    result=[]
+    offset=0
+    for group in groups:
+        result.append(' '.join(rebuilt[offset:offset+len(group)]))
+        offset+=len(group)
     combined='\n'.join(result)
     return combined if not reasons(source,combined) else None
+
+def _recover_variant(source,primary=True):
+    """Try conservative punctuation/typography normalization, not paraphrasing.
+
+    The neural engine may behave differently when typographic punctuation
+    or a speaker marker is removed. Meaning-bearing words are unchanged.
+    """
+    if '\n' in source or '\r' in source or len(source)>2000:
+        return None
+    raw=source.strip()
+    marker=SPEAKER_MARKER.match(raw)
+    text=raw[marker.end():] if marker else raw
+    variant=(text.replace('’',"'").replace('‘',"'")
+             .replace('“','"').replace('”','"').replace('…','...'))
+    variant=re.sub(r'\s+',' ',variant).strip()
+    if variant==source and not marker: return None
+    if not variant: return None
+    candidate=translate([variant],recover=False,primary=primary)[0]
+    if marker: candidate='- '+SPEAKER_MARKER.sub('',candidate.strip(),count=1)
+    return candidate if not reasons(source,candidate) else None
 
 
 class BatchQualityError(QualityError):
@@ -163,13 +195,47 @@ class BatchQualityError(QualityError):
         summary='; '.join(str(i+1)+': '+','.join(flags) for i,flags in sorted(issues.items()))
         super().__init__('Translation quality review required: '+summary)
 
-def translate(batch):
+def _translate_speaker_batch(batch,result,primary):
+    """Preempt omissions: send explicit speaker turns as independent inputs.
+
+    Batch across several cues to avoid a model startup for every short turn.
+    A partial response never replaces or removes a cue; failed cues proceed
+    through the ordinary direct and segmented recovery pipeline.
+    """
+    jobs=[]
+    flat=[]
+    for index,source in enumerate(batch):
+        if result[index] is not None: continue
+        turns=speaker_turns(source)
+        if not turns or len(turns)>8 or any(not x.strip() for x in turns): continue
+        jobs.append((index,len(flat),len(turns)))
+        flat.extend(turns)
+    if not flat: return None
+    translated=[]
+    outage=None
+    for offset in range(0,len(flat),12):
+        chunk=flat[offset:offset+12]
+        try:
+            candidates=translate(chunk,recover=False,primary=primary and outage is None)
+        except BatchQualityError as exc:
+            candidates=exc.results
+            if exc.transport_error is not None: outage=exc.transport_error
+        if len(candidates)!=len(chunk): candidates=[None]*len(chunk)
+        translated.extend(candidates)
+    for index,offset,count in jobs:
+        parts=translated[offset:offset+count]
+        if any(not isinstance(t,str) or '\n' in t or '\r' in t for t in parts): continue
+        combined='\n'.join('- '+SPEAKER_MARKER.sub('',t.strip(),count=1) for t in parts)
+        if not reasons(batch[index],combined): result[index]=combined
+    return outage
+
+def translate(batch, *, recover=True, primary=True):
     # Translate a batch first. For suspicious outputs, try individual decoding
     # in both modes. A failed cue never prevents the remaining cues being checked.
     result=[deterministic_cue(line) for line in batch]
+    outage=_translate_speaker_batch(batch,result,primary) if recover else None
     pending=[i for i,v in enumerate(result) if v is None]
-    outage=None
-    if pending:
+    if pending and primary and outage is None:
         try:
             translated=_translate_once([batch[i] for i in pending])
             for i,t in zip(pending,translated): result[i]=t
@@ -185,7 +251,7 @@ def translate(batch):
         if not flags:
             continue
         last_candidate=target
-        for retry in (() if outage is not None else (True,False)):
+        for retry in (() if outage is not None or not primary else (True,False)):
             try:
                 replacement=_translate_once([source],retry=retry)[0]
             except PrimaryUnavailable as exc:
@@ -200,15 +266,6 @@ def translate(batch):
                 result[i]=replacement
                 break
         if flags:
-            segmented=None
-            if outage is None:
-                try:
-                    segmented=_recover_segments(source)
-                except PrimaryUnavailable as exc:
-                    outage=exc.original
-            if segmented is not None:
-                result[i]=segmented
-                continue
             issues[i]=flags if outage is None else list(dict.fromkeys(flags+['primary_unavailable']))
             if isinstance(last_candidate,str):
                 rejected_candidates[i]=last_candidate[:500]
@@ -231,6 +288,24 @@ def translate(batch):
                 else:
                     if choices: rejected_candidates[i]=choices[0][:500]
             print(f'Respaldo Marian: {recovered}/{len(indexes)} dialogos recuperados',flush=True)
+    if issues and recover:
+        # Once direct candidates from the two models are exhausted, try
+        # independent translation of clearly delimited parts and harmless
+        # typography variants. This is reusable across all films.
+        for i in sorted(issues):
+            source=batch[i]
+            for method in (_recover_segments,_recover_variant):
+                try:
+                    candidate=method(source,primary=primary and outage is None)
+                except BatchQualityError as exc:
+                    if exc.transport_error is not None: outage=exc.transport_error
+                    continue
+                if candidate is None or reasons(source,candidate): continue
+                result[i]=candidate
+                issues.pop(i,None)
+                rejected_candidates.pop(i,None)
+                print(f'Recuperacion por fragmentos: dialogo {i+1}',flush=True)
+                break
     if issues:
         raise BatchQualityError(result,issues,rejected_candidates,transport_error=outage)
     return result

@@ -234,9 +234,9 @@ class Tests(unittest.TestCase):
 
     def test_segmented_fallback_preserves_speakers(self):
         source='- Turn left.\n- Not now.'
-        with patch.object(subtitle_translate,'_translate_once',side_effect=[
-            ['que '*100],['que '*100],['que '*100],['- Gira a la izquierda.'],['- Ahora no.']]):
+        with patch.object(subtitle_translate,'_translate_once',return_value=['Gira a la izquierda.','Ahora no.']) as model:
             self.assertEqual(subtitle_translate.translate([source]),['- Gira a la izquierda.\n- Ahora no.'])
+            model.assert_called_once_with(['Turn left.','Not now.'])
         self.assertFalse(reasons('Get in, get in.','Entra, entra.'))
         self.assertIn('duplicated_short_cue',reasons('Thank you.','Gracias. Gracias.'))
         self.assertIsNone(subtitle_translate.deterministic_cue('Run.'))
@@ -252,7 +252,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(report['cues'][0]['rejected_candidate'],'¿Qué es eso?')
             self.assertFalse(v.with_suffix('.es-MX.srt').exists())
 
-    def test_quality_worker_bounded_autoretry(self):
+    def test_quality_worker_autoretry_backoff(self):
         import importlib.util, sys, types
         # Isolate worker scheduling from the local BitComet service and network.
         bitcomet=types.ModuleType('bitcomet_details')
@@ -269,17 +269,19 @@ class Tests(unittest.TestCase):
         worker.report('1','error',29,30)
         try:
             with patch.object(worker,'run',side_effect=QualityError('unresolved')),patch.object(module.logging,'warning'),patch.object(module.logging,'exception'):
-                for i in range(3):
+                for delay in (60,120,900,3600,14400,21600,21600):
                     worker.seen.add('1')
-                    worker.safe_run('1')
-                    if i<2:
-                        self.assertNotIn('1',worker.seen)
-                        self.assertEqual(worker.progress['1']['subtitle_status'],'queued_retry')
-                    else:
-                        self.assertIn('1',worker.seen)
-                        self.assertEqual(worker.progress['1']['subtitle_status'],'error')
-                self.assertEqual(worker.quality_retries['1'],2)
+                    with patch.object(module.time,'monotonic',return_value=100):
+                        worker.safe_run('1')
+                    self.assertNotIn('1',worker.seen)
+                    self.assertEqual(worker.progress['1']['subtitle_status'],'queued_retry')
+                    self.assertEqual(worker.retry_at['1'],100+delay)
+                self.assertEqual(worker.quality_retries['1'],len(module.QUALITY_RETRY_DELAYS))
                 self.assertEqual(worker.progress['1']['subtitle_done'],29)
+                # A still-unresolved film cannot block a second film.
+                with patch.object(module.time,'monotonic',return_value=100),patch.object(worker.pool,'submit') as submit:
+                    worker.tick([{'task_id':'1','progress':100},{'task_id':'2','progress':100}])
+                    submit.assert_called_once_with(worker.safe_run,'2')
         finally:
             worker.pool.shutdown()
 
@@ -572,5 +574,88 @@ class Tests(unittest.TestCase):
                     self.assertEqual(video.with_suffix('.eng.srt.backup').read_bytes(),raw)
                     self.assertFalse(ck.exists());self.assertFalse(report.exists());self.assertFalse(worker.resume_marker('1').exists())
                     retire.assert_called_once()
+
+
+    def test_conversational_grammar_general(self):
+        from subtitle_quality import known_conversational_dialogue
+        cases={
+            'Yeah, yeah, yeah. Um...':'Sí, sí, sí. Eh...',
+            '- Wha--?\n- Um...':'- ¿Qué...?\n- Eh...',
+            'Wha--?':'¿Qué...?',
+            'Who--?':'¿Quién...?',
+            'Wher--?':'¿Dónde...?',
+            'No, nope, no. Uh…':'No, no, no. Eh...',
+            'Oh, hi!':'¡Ah, hola!',
+            'Thanks, bye.':'Gracias, adiós.',
+            '- Hmm...\n- Okay.':'- Mmm...\n- Está bien.',
+        }
+        for src,target in cases.items():
+            with self.subTest(source=src):
+                self.assertEqual(known_conversational_dialogue(src),target)
+                self.assertFalse(reasons(src,target))
+        with patch.object(subtitle_translate,'_translate_once',side_effect=AssertionError('Fully known dialogue needs no model')):
+            self.assertEqual(subtitle_translate.translate(list(cases)),list(cases.values()))
+        self.assertIsNone(known_conversational_dialogue('Yeah, I have no idea.'))
+        self.assertIsNone(known_conversational_dialogue('Whe--?')) # ambiguous fragment
+        self.assertIn('speaker_turn_lost',reasons('- Wha--?\n- Um...','¿Qué...?'))
+        self.assertIn('speaker_turn_lost',reasons("- I can't find socks!\n- Coming!",'- No encuentro calcetines.'))
+        self.assertIn('speaker_turn_lost',reasons("It's late.\n- I'm going home.",'Es tarde.'))
+        self.assertIn('generic_question',reasons('Wha--?','¿Qué es eso?'))
+        self.assertIn('repetition',reasons('Yeah, yeah, yeah. Um...','Sí, '*100))
+        self.assertIn('duplicated_short_cue',reasons('Yeah, yeah, yeah. Um...','Sí, sí, sí, sí.'))
+        self.assertFalse(reasons('Yeah, yeah, yeah. Um...','Sí, sí, sí.'))
+        self.assertIn('generic_question',reasons('Anna!','¿Qué es eso?'))
+        self.assertFalse(reasons('- Turn left.\n- Not now.','- Gira a la izquierda.\n- Ahora no.'))
+        self.assertFalse(reasons('Turn left.\n- Not now.','Gira a la izquierda.\n- Ahora no.'))
+
+    def test_speaker_pretranslation_uses_independent_fallback(self):
+        source='- Close the window.\n- The light is on.'
+        def primary(batch,retry=False):
+            return ['mal '*100 if line=='The light is on.' else 'Cierra la ventana.' for line in batch]
+        self.fallback_mock.return_value=[['La luz está encendida.']]
+        with patch.object(subtitle_translate,'_translate_once',side_effect=primary) as model:
+            output=subtitle_translate.translate([source])
+        self.assertEqual(output,['- Cierra la ventana.\n- La luz está encendida.'])
+        self.fallback_mock.assert_called_once_with(['The light is on.'])
+        self.assertTrue(all(source not in c.args[0] for c in model.call_args_list))
+
+    def test_general_segment_and_variant_after_both_direct_engines(self):
+        source='Open the door. Please leave now.'
+        parts=['Open the door.','Please leave now.']
+        def primary(batch,retry=False):
+            return ['mal '*100 if x in (source,parts[1]) else 'Abre la puerta.' for x in batch]
+        def secondary(batch):
+            return [['mal '*100] if x==source else ['Por favor, vete ahora.'] for x in batch]
+        self.fallback_mock.side_effect=secondary
+        with patch.object(subtitle_translate,'_translate_once',side_effect=primary):
+            self.assertEqual(subtitle_translate.translate([source]),['Abre la puerta. Por favor, vete ahora.'])
+        self.assertEqual([c.args[0] for c in self.fallback_mock.call_args_list],[[source],[parts[1]]])
+        source="I don’t remember."
+        with patch.object(subtitle_translate,'_translate_once',side_effect=lambda batch,retry=False:['No lo recuerdo.' if x=="I don't remember." else 'mal '*100 for x in batch]):
+            self.fallback_mock.side_effect=None;self.fallback_mock.return_value=None
+            self.assertEqual(subtitle_translate.translate([source]),['No lo recuerdo.'])
+
+    def test_two_current_dialogues_resume_without_full_retranslation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);v=root/'film.mp4';v.write_bytes(b'video')
+            source=root/'English.srt';state=root/'state';state.mkdir()
+            pending={280:('Yeah, yeah, yeah. Um...','Sí, sí, sí. Eh...'),
+                     1304:('- Wha--?\n- Um...','- ¿Qué...?\n- Eh...')}
+            original=[(str(i+1),f'00:{i//60:02d}:{i%60:02d},000 --> 00:{i//60:02d}:{i%60:02d},900',
+                       pending.get(i,('Hello!','¡Hola!'))[0]) for i in range(1615)]
+            source.write_text('\n\n'.join('\n'.join(x) for x in original)+'\n',encoding='utf-8')
+            raw=source.read_bytes()
+            key=hashlib.sha256(str(source.resolve()).encode()).hexdigest()
+            ck=state/(key+'.json')
+            slots=[None if i in pending else '¡Hola!' for i in range(1615)]
+            ck.write_text(json.dumps(dict(version=2,digest=hashlib.sha256(raw).hexdigest(),translated=slots[:280],slots=slots,review={})),encoding='utf-8')
+            with patch.object(subtitle_translate,'_translate_once',side_effect=AssertionError('No whole-film retranslation')):
+                process(v,source,state)
+            translated=decode_srt(v.with_suffix('.es-MX.srt').read_bytes())
+            validate_pairs(original,translated)
+            self.assertEqual(len(translated),1615)
+            self.assertTrue(all(row[2]==pending.get(i,('Hello!','¡Hola!'))[1] for i,row in enumerate(translated)))
+            self.assertEqual(source.read_bytes(),raw)
+            self.assertFalse(ck.exists())
 
 if __name__=='__main__':unittest.main()
