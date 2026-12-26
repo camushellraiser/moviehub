@@ -94,6 +94,12 @@ def add_verified(local,password,*args,nas_approval=None,**kwargs):
     body=kwargs.get('json')
     if not isinstance(body,dict) or body.get('start_later') is not True or not password:
         raise ValueError('No se puede verificar una tarea nueva')
+    from moviehub_direct import decode, add_direct
+    direct=decode(body['torrent_file'])
+    if direct:
+        if body.get('file_selection')!='1':
+            raise ValueError('Selección directa inválida')
+        return add_direct(local,password,*direct,nas_approval,NasReviewResponse,VerifiedResponse,*args,**kwargs)
     names,infohash,root_name=manifest(body['torrent_file'],with_root=True)
     mask=body['file_selection']
     if not isinstance(mask,str) or len(mask)!=len(names) or set(mask)-{'0','1'} or '1' not in mask:
