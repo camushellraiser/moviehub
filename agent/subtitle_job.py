@@ -341,7 +341,7 @@ def finish_replacement(journal,root,retire):
     os.replace(journal,journal.with_name('complete.json'))
     return data['total']
 
-def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,identify,generated=False,archive_english=False):
+def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,identify,generated=False,archive_english=False,retired_recovery=False):
     """Stage verified copies and journal before retiring a completed task.
     The English and Spanish sidecars are retained separately at the video stem.
     No existing different subtitle is overwritten.
@@ -390,6 +390,7 @@ def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,
         outputs.append(dict(path=str(dest),backup=label,digest=digest))
         if source: inputs.append(dict(path=str(source),digest=digest,output=str(dest)))
     payload=dict(mode='language_pair',task=str(task),infohash=infohash.lower(),folder=str(folder),
+                 retired_recovery=bool(retired_recovery),
                  video=str(video),video_size=video.stat().st_size,source=str(video.with_suffix('.spa.srt')),
                  target=str(video.with_suffix('.spa.srt')),original=digest_bytes(en or sp),translated=digest_bytes(sp),
                  archive_english=bool(archive_english),english=str(english_path) if english else None,english_digest=digest_bytes(en) if english else None,
