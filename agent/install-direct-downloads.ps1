@@ -8,26 +8,27 @@ if (!(Test-Path -LiteralPath $entry -PathType Leaf) -or $task.Actions.Arguments 
     !(Select-String -LiteralPath $entry -SimpleMatch 'from moviehub_autostart import add_verified, queue_result' -Quiet)) {
     throw 'No se encontro la instalacion esperada de HP. No se cambio nada.'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/483517d7efc4c799800a2ff480d802e7342a5249/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/0e1524771911cc99ff2f549a58373365de841cda/agent/'
 $files = @{
-    'bitcomet_details.py' = 'bf7a8ade64b3e965926ae2224427d36cb55d73313f0679111abfeb8d7aee4d07'
+    'subtitle_job.py' = 'bdaa28350edfc71e3647bf4264aedd700cd559a4896edc4a0f3af982e8a655dd'
+    'moviehub_retired.py' = 'b08c5c0bb4d13651c95f1c6364e52c8af1e69b3f7d5e49e2783f35d6671fa2ef'
+    'bitcomet_details.py' = 'e9ef1197cc3009dad341af19a6c36fbcddda77e70a8f857203fdbfa493ee82eb'
     'moviehub_autostart.py' = 'eb4b39396555645bcbe92d71650b569765bdd3bd0f586f534a3e9d753583e891'
     'moviehub_direct.py' = '35b079f3884578f4bfb90b361fa1c451383d106f7a83e9b772985085c10e49bf'
     'moviehub_nas_guard.py' = '277f91b6bc9e24943534f78d52b0c7ce676d454077ffaae31d43b2c7c37c8ef0'
     'moviehub_history.py' = '49d34de71139f0db341e52000d3aae06a476e3fb7d1b68019845b7c7db718036'
     'moviehub_synology.py' = '190f9482bf42a2b5dd358475fd87d0168da299a66a524c4a1432cf41e390777a'
-    'subtitle_worker.py' = '8df6de646275ef400c29f041837ade6cb473e76838f54c5e7a7b4f1354277b13'
+    'subtitle_worker.py' = '7d840da0142ae4e5f5bc918b784f13bc558592d2f7c4287607be426dd2f0ff2f'
     'task_controls.py' = '29bbd8d20e3e933b6b13e0c0cfbb17d4ceaec8beb072e2e2dba836364e5c0d8d'
 }
 $tests = @{
-    'test_direct_downloads.py' = '595444f8381c91d45cf7e2b229a08275b4d63185f82002fa6a0952428884d3a7'
-    'test_plex_backup.py' = '14d173d7e9e56cf1062327999a69ef29d276f12eff1bc1c19fc9c4399b5103ba'
+    'test_direct_downloads.py' = 'dfc746f53a702d8688fc5dffe2b0a12515a210e8c04e7341e8877b23cc012b2a'
+    'test_plex_backup.py' = 'c83807d9eeef48d488d6b4bdc1fd8e13fcfd861167787d0e015e2db63401c14c'
     'test_subtitle_quality.py' = '4d36a96a406196aa93dced55c5432414e9cb4cd592ddbb221bc49fe9b42315b4'
     'test_nas_guard.py' = '10ae47555ac4aa8afd9099a4d013602877cc9005bdb27c25364f4cf3cf2e1c69'
     'patch_nas_guard.py' = 'c7e624109304c6ce0ae3483804cc52c79fc0bb8d9862b5788512dee0eae98599'
 }
 $dependencies = @{
-    'subtitle_job.py' = 'b70d7ee43dcac3b1acf616632ff44c4267fad960839e505a8e334408caf830ea'
     'subtitle_quality.py' = 'b305a7d29728cbf6b5ce55f511bbbfc99a45fb694902146b92f87fea47cf9e6e'
     'subtitle_translate.py' = 'ac5cd6fa273f42e7c52853accbf88fb7817f9c49f3d6f13110d883e094e78834'
     'subtitle_fallback.py' = '1550d5f4dc1ad765a404ad553287f299c6706f4d37096c0f4d8c13391a17bd4e'
@@ -90,7 +91,7 @@ try {
         Start-ScheduledTask -TaskName $taskName
         throw
     }
-    Write-Host 'MovieHub actualizado: descargas HTTP directas, SRT manuales y conciliacion Synology.' -ForegroundColor Green
+    Write-Host 'MovieHub actualizado: identidad HTTPS, reintentos automaticos, SRT manuales y conciliacion Synology.' -ForegroundColor Green
     Write-Host 'Se conservaron las credenciales, los checkpoints, los modelos y las descargas de BitComet.'
     Write-Host "Respaldo del codigo: $backup"
 } finally {
