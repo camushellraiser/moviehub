@@ -97,6 +97,9 @@ def checkpoint_source(subs,state):
             continue
     return found[0] if len(found)==1 else None
 
+class CancelledByUser(Exception):
+    pass
+
 class SubtitleWorker:
     def __init__(self,password):
         self.password=password
@@ -112,6 +115,7 @@ class SubtitleWorker:
         self.retired_retry={}
         self.retired_attempts={}
         self.retired_scan_at=0.0
+        self.cancel_requested=set()
     def report(self,task,status,done=0,total=0):
         self.progress[task]=dict(subtitle_status=status,subtitle_done=done,subtitle_total=total)
     def snapshot(self,rows):
@@ -130,6 +134,9 @@ class SubtitleWorker:
             if time.monotonic()<self.journal_retry.get(journal,0): continue
             try: self.active_task=str(json.loads(journal.read_text(encoding='utf-8'))['task'])
             except Exception: self.active_task=None
+            if self.active_task in self.cancel_requested:
+                self.active_task=None
+                continue
             self.future=self.pool.submit(self.safe_finalize,journal)
             return
         # Prefer interrupted translations before newly completed tasks.
@@ -139,7 +146,7 @@ class SubtitleWorker:
         for row in rows:
             if float(row.get('progress',0))!=100: continue
             task=str(row['task_id'])
-            if task in self.seen or time.monotonic()<self.retry_at.get(task,0): continue
+            if task in self.cancel_requested or task in self.seen or time.monotonic()<self.retry_at.get(task,0): continue
             self.seen.add(task)
             self.active_task=task
             self.future=self.pool.submit(self.safe_run,task)
@@ -157,12 +164,12 @@ class SubtitleWorker:
             local.trust_env=False
             inventory=lambda:task_inventory(local,self.password)
             for rid,task in candidates(self.state.parent,inventory()):
-                if time.monotonic()<self.retired_retry.get(rid,0): continue
+                if task in self.cancel_requested or time.monotonic()<self.retired_retry.get(rid,0): continue
                 try:
                     if self.journals_for(task): continue
                     self.active_task=task
                     journal=recover(self.state.parent,rid,ROOT,subtitle_language,inventory,
-                        lambda status,done,total:logging.info('Retired subtitle retry: %s %s/%s',status,done,total))
+                        lambda status,done,total:self.report_retired(task,status,done,total))
                     if journal: self.safe_finalize(journal)
                     self.retired_attempts.pop(rid,None)
                     self.retired_retry[rid]=time.monotonic()+300
@@ -176,6 +183,30 @@ class SubtitleWorker:
                     self.active_task=None
                 # At most one recovery attempt per scan, so live jobs stay responsive.
                 return
+    def request_cancel(self,task):
+        self.cancel_requested.add(str(task))
+    def release_cancel(self,task):
+        self.cancel_requested.discard(str(task))
+    def ensure_not_cancelled(self,task):
+        if str(task) in self.cancel_requested:
+            raise CancelledByUser('Task removal requested')
+    def report_live(self,task,status,done,total):
+        self.ensure_not_cancelled(task)
+        self.report(task,status,done,total)
+    def report_retired(self,task,status,done,total):
+        self.ensure_not_cancelled(task)
+        logging.info('Retired subtitle retry: %s %s/%s',status,done,total)
+    def cancel_journals(self,task,infohash):
+        # Retain the complete journal and its original/translated backups;
+        # only disarm its automatic publication. Never delete media here.
+        if self.busy_for(task): raise ValueError('Subtítulo en procesamiento')
+        for journal in self.journals_for(task):
+            data=json.loads(journal.read_text(encoding='utf-8'))
+            if data.get('infohash','').lower()!=str(infohash).lower(): continue
+            target=journal.with_name('cancelled.json')
+            if target.exists(): raise ValueError('Ya existe un diario de cancelación')
+            journal.rename(target)
+            self.journal_retry.pop(journal,None)
     def resume_marker(self,task):
         task=str(task)
         if not task.isdigit(): raise ValueError('Invalid task ID')
@@ -219,6 +250,12 @@ class SubtitleWorker:
             if task in self.seen:
                 self.retry_at.pop(task,None)
                 self.quality_retries.pop(task,None)
+        except CancelledByUser:
+            previous=self.progress.get(task,{})
+            self.report(task,'queued_retry',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
+            self.retry_at[task]=time.monotonic()+60
+            self.seen.discard(task)
+            logging.info('Subtitle processing stopped at a checkpoint for task removal')
         except QualityError:
             previous=self.progress.get(task,{})
             attempt=self.quality_retries.get(task,0)
@@ -286,6 +323,7 @@ class SubtitleWorker:
         logging.warning('Pending subtitle source unavailable or uncertain; automatic retry')
 
     def run(self,task):
+        self.ensure_not_cancelled(task)
         with requests.Session() as local:
             local.trust_env=False
             details=completed_details(local,self.password,task)
@@ -380,8 +418,9 @@ class SubtitleWorker:
                 spanish=self.state/'staged'/(key+'.srt')
                 self.mark_resume(task,details['infohash'],source)
                 process(video,source,self.state,False,
-                        lambda status,done,total:self.report(task,status,done,total),
+                        lambda status,done,total:self.report_live(task,status,done,total),
                         allowed_root=details['folder'],output_path=spanish)
+            self.ensure_not_cancelled(task)
             try:
                 journal=prepare_language_pair(video,english,spanish,details['folder'],ROOT,self.state,
                     task,details['infohash'],identify,generated=(language=='en'),archive_english=True)
@@ -391,5 +430,6 @@ class SubtitleWorker:
                 self.report(task,'replacement_review',count,count)
                 logging.exception('Subtitle pair retained; requires review')
                 return
+            self.ensure_not_cancelled(task)
             self.clear_resume(task)
             self.safe_finalize(journal)
