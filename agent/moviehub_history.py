@@ -33,7 +33,7 @@ def quality(name):
     return {'4k':'2160p','8k':'4320p'}.get(m.group(1).lower(),m.group(1).lower())
 
 def title_from(name):
-    name=str(name or '').strip()
+    name=re.sub(r'\.(?:mp4|mkv|avi|mov|webm|m4v|ts|mpg|mpeg)$','',str(name or '').strip(),flags=re.I)
     if not name or name.lower().startswith('magnet:'): return None
     # Keep the recognizable title/year; quality is stored separately.
     cleaned=re.split(r'\s*\[?(?<![a-zA-Z0-9])(?:2160p|1080p|720p|480p|4k|8k|4320p)(?![a-zA-Z0-9])',name,maxsplit=1,flags=re.I)[0]
@@ -148,7 +148,7 @@ class History:
             if r.status_code!=404: logging.warning('MovieHub history upload rejected: HTTP %s',r.status_code)
             return
         r.raise_for_status()
-        self.db.executemany('update records set dirty=0 where id=?',[(ident,) for ident,_ in pending])
+        self.db.executemany('update records set dirty=0 where id=? and payload=?',pending)
         self.db.commit()
 
 def sync_history(session,local,token,url,key,owner,device,password,worker,rows,fingerprint):
