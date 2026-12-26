@@ -225,4 +225,79 @@ class MonitorTests(unittest.TestCase):
             history.unlink()
             self.assertFalse(history.exists())
 
+
+    def test_automatic_retired_recovery_is_exact_and_never_redownloads(self):
+        from moviehub_retired import candidates, exact_pair, recover
+        import subtitle_job
+        m=self.monitor()
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);root=base/'HP';nas=base/'NAS';state=base/'state'
+            rel=Path('Movie')/'Film.mp4'
+            video=root/rel;source=video.with_suffix('.srt')
+            video.parent.mkdir(parents=True);video.write_bytes(b'video')
+            source.write_bytes(EN)
+            (nas/rel).parent.mkdir(parents=True)
+            (nas/rel).write_bytes(b'video');(nas/rel.with_suffix('.srt')).write_bytes(EN)
+            items=m.media_manifest([video,source],root)
+            state.mkdir();(state/'history').mkdir()
+            history=state/'history'/'history.sqlite3'
+            with closing(sqlite3.connect(history)) as hist, hist:
+                hist.execute('create table records(id text primary key,task_id text,infohash text,receipt text,payload text,dirty integer)')
+                hist.execute('insert into records values(?,?,?,?,?,?)',('abc','12','a'*40,None,json.dumps({'subtitle_status':'error'}),0))
+            with closing(sqlite3.connect(state/'synology.sqlite3')) as db,db:
+                db.execute('create table media(id text primary key, task_id text,payload text,subtitle_status text)')
+                db.execute('insert into media values(?,?,?,?)',('abc','12',json.dumps(items),'error'))
+            def staged(*args,**kwargs):
+                output=kwargs['output_path'];output.parent.mkdir(parents=True,exist_ok=True);output.write_bytes(ES)
+            with patch.dict(sys.modules,{'moviehub_synology':m}),patch.object(m,'read_config',return_value=nas),patch.object(subtitle_job,'process',side_effect=staged) as translate:
+                self.assertEqual(candidates(state,{}),[('abc','12')])
+                self.assertEqual(candidates(state,{'12':{}}),[])
+                self.assertEqual(exact_pair(state,'abc',root,identify)[2:4],(video,source))
+                with self.assertRaises(ValueError):
+                    recover(state,'abc',root,identify,lambda:{'12':{}},lambda *args:None)
+                translate.assert_not_called()
+                # A manually supplied sidecar wins over speculative recovery.
+                manual=video.with_suffix('.es.srt');manual.write_bytes(ES)
+                with self.assertRaises(ValueError): exact_pair(state,'abc',root,identify)
+                self.assertEqual(manual.read_bytes(),ES);manual.unlink()
+                # A task returning while translating must not create a journal.
+                import unittest.mock as mock
+                with self.assertRaises(ValueError):
+                    recover(state,'abc',root,identify,mock.Mock(side_effect=[{}, {'12':{}}]),lambda *args:None)
+                self.assertEqual(list((state/'subtitles'/'retire').glob('*/pending.json')),[])
+                journal=recover(state,'abc',root,identify,lambda:{},lambda *args:None)
+                self.assertTrue(json.loads(journal.read_text())['retired_recovery'])
+                self.assertEqual(video.read_bytes(),b'video')
+                self.assertEqual(source.read_bytes(),EN)
+                # The normal publication journal performs the only subtitle replacement.
+                finish_language_pair(journal,root,lambda *_:None)
+                self.assertEqual(video.with_suffix('.spa.srt').read_bytes(),ES)
+                self.assertEqual(video.with_suffix('.eng.srt.backup').read_bytes(),EN)
+                self.assertEqual(video.read_bytes(),b'video')
+                self.assertEqual((nas/rel).read_bytes(),b'video')
+
+    def test_automatic_retired_recovery_rejects_missing_or_changed_files(self):
+        from moviehub_retired import exact_pair
+        m=self.monitor()
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);root=base/'HP';state=base/'state';nas=base/'NAS'
+            video=root/'Movie'/'Film.mp4';video.parent.mkdir(parents=True);video.write_bytes(b'video')
+            source=video.with_suffix('.srt');source.write_bytes(EN)
+            items=m.media_manifest([video,source],root)
+            (state/'history').mkdir(parents=True)
+            with closing(sqlite3.connect(state/'history'/'history.sqlite3')) as hist,hist:
+                hist.execute('create table records(id text,task_id text,infohash text,receipt text,payload text)')
+                hist.execute('insert into records values(?,?,?,?,?)',('abc','12','a'*40,None,json.dumps({'subtitle_status':'error'})))
+            with closing(sqlite3.connect(state/'synology.sqlite3')) as db,db:
+                db.execute('create table media(id text,task_id text,payload text,subtitle_status text)')
+                db.execute('insert into media values(?,?,?,?)',('abc','12',json.dumps(items),'error'))
+            with patch.dict(sys.modules,{'moviehub_synology':m}),patch.object(m,'read_config',return_value=nas):
+                with self.assertRaises(ValueError): exact_pair(state,'abc',root,identify)
+                with patch.object(m,'result_for',return_value={'files_verified':2,'files_total':2}):
+                    source.write_bytes(ES)
+                    with self.assertRaises(ValueError): exact_pair(state,'abc',root,identify)
+                    source.write_bytes(EN);video.unlink()
+                    with self.assertRaises(ValueError): exact_pair(state,'abc',root,identify)
+                self.assertEqual(source.read_bytes(),EN)
+
 if __name__=='__main__': unittest.main()
