@@ -5,6 +5,7 @@ import logging
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
@@ -120,7 +121,7 @@ def reconcile_retired(conn, history_file, rid, task, items, status, nas, identif
     videos = [x for x in items if x['video']]
     if len(videos) != 1:
         return None
-    with sqlite3.connect(history_file, timeout=5) as hist:
+    with closing(sqlite3.connect(history_file, timeout=5)) as hist, hist:
         row = hist.execute('select task_id,receipt,payload from records where id=?', (rid,)).fetchone()
         if not row or row[0] != task:
             return None
@@ -188,14 +189,14 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
     except (OSError, KeyError, ValueError, TypeError):
         return
     cache = state.parent / 'synology.sqlite3'
-    with sqlite3.connect(cache, timeout=5) as conn, requests.Session() as local, requests.Session() as remote:
+    with closing(sqlite3.connect(cache, timeout=5)) as conn, conn, requests.Session() as local, requests.Session() as remote:
         local.trust_env = False
         conn.execute('create table if not exists media(id text primary key, task_id text, payload text, subtitle_status text, checked_at text, verified integer default 0)')
         # History is durable even if BitComet retires a translated task.
         history_file = state.parent / 'history' / 'history.sqlite3'
         if not history_file.is_file():
             return
-        with sqlite3.connect(history_file,timeout=5) as hist:
+        with closing(sqlite3.connect(history_file,timeout=5)) as hist, hist:
             records = hist.execute('select id,task_id,infohash,receipt,payload from records').fetchall()
         by_task = {}
         receipt_data={}
