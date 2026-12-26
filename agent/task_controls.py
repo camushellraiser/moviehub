@@ -4,14 +4,19 @@ import logging
 import re
 from urllib.parse import urlsplit, parse_qs
 from datetime import datetime, timezone
-from bitcomet_details import BASE, task_inventory
+from bitcomet_details import BASE, task_inventory, is_http, http_identity
 
 ACTIONS={'pause','resume','remove','retry'}
 RETRYABLE={'error','waiting','auth_error','replacement_waiting','replacement_review','waiting_files','review_language'}
 
 def fingerprint(device,task,row):
     created=row.get('created_time','')
-    if row.get('type')!='BT' or not created.isdigit():
+    if not created.isdigit():
+        return None
+    if is_http(row):
+        h=http_identity(task,row)
+        return hashlib.sha256(f'{device}|{task}|http:{h}|{created}'.encode()).hexdigest() if h else None
+    if row.get('type')!='BT':
         return None
     def valid(h,size):
         return bool(re.fullmatch(r'[a-fA-F0-9]{'+str(size)+r'}',h) and int(h,16))
@@ -101,6 +106,8 @@ def archive_completed(local,password,worker,device):
         if item.get('progress_permillage')!='1000': continue
         status=worker.progress.get(task,{}).get('subtitle_status')
         if status not in ARCHIVE_STATES or worker.busy_for(task) or worker.journals_for(task): continue
+        # Direct videos may receive a manual sidecar after the transfer.
+        if is_http(item) and status in ('no_subtitles','no_supported_language'): continue
         ident=fingerprint(device,task,item)
         if not ident: continue
         try:
