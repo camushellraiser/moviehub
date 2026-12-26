@@ -49,7 +49,7 @@ class DirectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             local=Mock();resp=local.post.return_value
             resp.json.return_value={'error_code':'ok','task_id':'12'}
-            expected=row(state='running',progress_permillage='500')
+            expected=row(type='HTTPS',state='running',progress_permillage='500')
             with patch.object(direct,'ROOT',Path(d)),patch.object(direct,'public_host'),patch.object(guard,'check',return_value=('clear','')),patch.object(direct,'task_inventory',side_effect=[{}, {'12':expected}]):
                 out=start.add_verified(local,'pw',details.BASE+'/api/task/bt/add',json={'torrent_file':payload(URL), 'start_later':True,'file_selection':'1'})
             self.assertEqual(out.json()['moviehub_start_status'],'done')
@@ -58,6 +58,27 @@ class DirectTests(unittest.TestCase):
             self.assertEqual(args[0],details.BASE+'/api/task/http/add')
             self.assertEqual(kwargs['json'],{'url':URL,'save_folder':str(Path(d)/Path(NAME).stem),'start_later':False})
             self.assertTrue((Path(d)/Path(NAME).stem).is_dir())
+    def test_https_inventory_uses_stable_identity(self):
+        local=Mock()
+        response=local.get.return_value
+        response.status_code=200
+        response.content=b'<task_list><total_task_num>1</total_task_num><task><id>12</id><type>HTTPS</type><name>Film Alternate Cut.mp4</name><created_time>1234567890</created_time><finish_time>1234567899</finish_time><progress_permillage>1000</progress_permillage><size>5</size><state>stopped</state></task></task_list>'
+        rows=details.task_inventory(local,'pw')
+        self.assertTrue(rows['12']['infohash'])
+        self.assertEqual(rows['12']['infohash'], details.http_identity('12',rows['12']))
+        self.assertTrue(controls.fingerprint('device','12',rows['12']))
+        self.assertEqual(controls.fingerprint('device','12',rows['12']),
+                         controls.fingerprint('device','12',row(type='HTTP')))
+    def test_completed_https_task_can_be_removed_without_local_video(self):
+        from datetime import datetime,timezone
+        item=row(type='HTTPS')
+        local=Mock();local.get.return_value.status_code=302
+        worker=Mock();worker.busy_for.return_value=False;worker.journals_for.return_value=[]
+        job=dict(task_id='12', action='remove', created_at=datetime.now(timezone.utc).isoformat(),
+                 expected_fingerprint=controls.fingerprint('device','12',item))
+        with patch.object(controls,'task_inventory',side_effect=[{'12':item},{'12':item},{}]):
+            self.assertIn('archivos conservados',controls.execute(local,'pw',worker,'device',job))
+        self.assertEqual(local.get.call_args.kwargs['params'],{'id':'12','action':'delete_task'})
     def test_http_fingerprint_distinguishes_tasks_and_reused_ids(self):
         a=row();b=row(created_time='1234567891')
         self.assertTrue(a['infohash'])
