@@ -8,20 +8,20 @@ if (!(Test-Path -LiteralPath $entry -PathType Leaf) -or $task.Actions.Arguments 
     !(Select-String -LiteralPath $entry -SimpleMatch 'from moviehub_autostart import add_verified, queue_result' -Quiet)) {
     throw 'No se encontro la instalacion esperada de HP. No se cambio nada.'
 }
-$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/87bb82b29567c7995df44d72f7215c0d9b686134/agent/'
+$base = 'https://raw.githubusercontent.com/camushellraiser/moviehub/483517d7efc4c799800a2ff480d802e7342a5249/agent/'
 $files = @{
     'bitcomet_details.py' = 'bf7a8ade64b3e965926ae2224427d36cb55d73313f0679111abfeb8d7aee4d07'
     'moviehub_autostart.py' = 'eb4b39396555645bcbe92d71650b569765bdd3bd0f586f534a3e9d753583e891'
     'moviehub_direct.py' = '35b079f3884578f4bfb90b361fa1c451383d106f7a83e9b772985085c10e49bf'
     'moviehub_nas_guard.py' = '277f91b6bc9e24943534f78d52b0c7ce676d454077ffaae31d43b2c7c37c8ef0'
     'moviehub_history.py' = '49d34de71139f0db341e52000d3aae06a476e3fb7d1b68019845b7c7db718036'
-    'moviehub_synology.py' = '0656720b96e6f76d11b2ec6ea737460a9efd7d4d4336e5d8d1083327743df503'
+    'moviehub_synology.py' = '190f9482bf42a2b5dd358475fd87d0168da299a66a524c4a1432cf41e390777a'
     'subtitle_worker.py' = '8df6de646275ef400c29f041837ade6cb473e76838f54c5e7a7b4f1354277b13'
-    'task_controls.py' = 'ba90384b0d17c5087a104efa0e01763dbb652135ed1fd1c07d959e2947448eea'
+    'task_controls.py' = '29bbd8d20e3e933b6b13e0c0cfbb17d4ceaec8beb072e2e2dba836364e5c0d8d'
 }
 $tests = @{
     'test_direct_downloads.py' = '595444f8381c91d45cf7e2b229a08275b4d63185f82002fa6a0952428884d3a7'
-    'test_plex_backup.py' = 'd83819981762007aed66e158f71be89fb52662613f786a99316fb07b87cb3989'
+    'test_plex_backup.py' = '14d173d7e9e56cf1062327999a69ef29d276f12eff1bc1c19fc9c4399b5103ba'
     'test_subtitle_quality.py' = '4d36a96a406196aa93dced55c5432414e9cb4cd592ddbb221bc49fe9b42315b4'
     'test_nas_guard.py' = '10ae47555ac4aa8afd9099a4d013602877cc9005bdb27c25364f4cf3cf2e1c69'
     'patch_nas_guard.py' = 'c7e624109304c6ce0ae3483804cc52c79fc0bb8d9862b5788512dee0eae98599'
