@@ -10,7 +10,8 @@ from pathlib import Path, PureWindowsPath
 
 from bitcomet_details import ROOT, completed_details, completed_files, task_inventory, task_folder
 
-from moviehub_plex_backup import migrate, archived
+from moviehub_plex_backup import migrate, archived, contained, spanish_file
+from subtitle_job import decode_srt
 from subtitle_worker import subtitle_language
 
 POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='moviehub-nas')
@@ -105,6 +106,70 @@ def result_for(items, nas, subtitle_status):
     return dict(sync_status=status, files_total=count, files_verified=verified,
                 bytes_total=total, bytes_verified=arrived)
 
+def reconcile_retired(conn, history_file, rid, task, items, status, nas, identify,
+                      receipt_data=None):
+    """Reconcile stale NAS states using a confirmed video and an exact Spanish SRT.
+
+    Call only after the authoritative BitComet inventory confirms retirement.
+    No media or subtitle files are written, removed, or downloaded here.
+    """
+    result = result_for(items, nas, status)
+    if (result['sync_status'] != 'waiting_subtitles' or
+            result['files_verified'] != result['files_total']):
+        return None
+    videos = [x for x in items if x['video']]
+    if len(videos) != 1:
+        return None
+    with sqlite3.connect(history_file, timeout=5) as hist:
+        row = hist.execute('select task_id,receipt,payload from records where id=?', (rid,)).fetchone()
+        if not row or row[0] != task:
+            return None
+        _, receipt, raw = row
+        record = json.loads(raw)
+        existing = record.get('subtitle_status')
+        v = contained(nas, videos[0]['path'])
+        data = receipt_data or {}
+        if receipt:
+            # Do not bypass the receipt's final SRT or English backup checks.
+            if not data or existing not in ('spanish', 'replaced'):
+                return None
+            if relative(data['video'], ROOT) != videos[0]['path']:
+                return None
+        sp, spanish = spanish_file(nas, v, identify, data.get('translated'))
+        if sp is None:
+            return None
+        digest = hashlib.sha256(spanish).hexdigest()
+        if receipt and digest != data.get('translated'):
+            return None
+        if receipt and data.get('english_digest'):
+            if not any(x.get('digest') == data['english_digest'] and
+                       archived(nas, videos[0]['path'], x['digest'], x['size'])
+                       for x in items if not x['video']):
+                return None
+        count = len(decode_srt(spanish))
+        candidate = dict(path=relative(sp, nas), size=len(spanish),
+                         mtime=sp.stat().st_mtime, digest=digest, video=False)
+        updated = list(items)
+        if not any(x['path'] == candidate['path'] and x.get('digest') == digest
+                   for x in updated):
+            updated.append(candidate)
+        final = existing if existing in ('spanish', 'replaced') else 'spanish'
+        confirmed = result_for(updated, nas, final)
+        if confirmed['sync_status'] != 'verified':
+            return None
+        if existing not in ('spanish', 'replaced'):
+            # Persist actual Spanish availability, without claiming a translation
+            # was performed. The history outbox uploads on the next agent cycle.
+            stamp = now()
+            record.update(subtitle_status='spanish', subtitle_done=count,
+                          subtitle_total=count, processed_at=stamp, updated_at=stamp)
+            change = hist.execute('update records set payload=?,dirty=1 where id=? and payload=? and receipt is null',
+                                  (json.dumps(record,ensure_ascii=False,sort_keys=True), rid, raw))
+            if change.rowcount != 1:
+                return None
+        save_manifest(conn, rid, task, updated, final)
+        return confirmed
+
 def config_path(state):
     return Path(state).parent / 'synology.json'
 
@@ -195,6 +260,20 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
             items=json.loads(raw)
             try:
                 result=result_for(items,nas,sub)
+                if (inventory is not None and task not in inventory and
+                        result['sync_status']=='waiting_subtitles' and
+                        result['files_verified']==result['files_total']):
+                    # Refresh inventory before promoting a retired movie. A
+                    # disconnected WebUI is not evidence that the task is gone.
+                    try:
+                        if task not in task_inventory(local,password):
+                            repaired = reconcile_retired(conn,history_file,rid,task,items,sub,nas,
+                                subtitle_language,receipt_data.get(rid,({},None))[0])
+                            if repaired is not None:
+                                result = repaired
+                                conn.commit()
+                    except Exception:
+                        logging.warning('NAS reconciliation deferred: %s',rid[:12],exc_info=True)
             except (OSError,ValueError):
                 result=dict(sync_status='nas_unavailable',files_total=len(items),files_verified=0,
                             bytes_total=sum(x['size'] for x in items),bytes_verified=0)
