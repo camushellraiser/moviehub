@@ -12,15 +12,53 @@ RECOVERABLE={'error','review_language','replacement_review','replacement_waiting
 def ro(path):
     return sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5)
 
+DISMISSED_RESULT='Seguimiento cancelado; archivos conservados'
+
+def dismissed_ids(base):
+    path=base/'synology.sqlite3'
+    if not path.is_file(): return set()
+    with closing(ro(path)) as conn:
+        if not conn.execute("select 1 from sqlite_master where type='table' and name='dismissed'").fetchone():
+            return set()
+        return {r[0] for r in conn.execute('select id from dismissed')}
+
+def tracking_identity(base,rid,task,require_manifest=True):
+    if not re.fullmatch(r'[a-f0-9]{64}',rid) or not task.isdigit():
+        raise ValueError('Identidad del seguimiento no válida')
+    history=base/'history'/'history.sqlite3'
+    sync=base/'synology.sqlite3'
+    if not history.is_file() or not sync.is_file():
+        raise ValueError('No se encontró el historial local')
+    with closing(ro(history)) as conn:
+        row=conn.execute('select infohash from records where id=? and task_id=?',(rid,task)).fetchone()
+        if not row: raise ValueError('Identidad del historial no confirmada')
+        h=row[0]
+    with closing(ro(sync)) as conn:
+        row=conn.execute('select task_id from media where id=?',(rid,)).fetchone() if conn.execute("select 1 from sqlite_master where type='table' and name='media'").fetchone() else None
+        if (require_manifest and not row) or (row and row[0]!=task):
+            raise ValueError('Identidad del seguimiento no confirmada')
+    return h
+
+def dismiss(base,rid,task,require_manifest=True,before_commit=None):
+    # Explicit, identity-bound cancellation. Only local metadata changes;
+    # never touch the movie, subtitles, receipts or historical result.
+    h=tracking_identity(base,rid,task,require_manifest)
+    if before_commit: before_commit(h)
+    with closing(sqlite3.connect(base/'synology.sqlite3',timeout=5)) as conn, conn:
+        conn.execute('create table if not exists dismissed(id text primary key, task_id text not null)')
+        conn.execute('insert or ignore into dismissed(id,task_id) values(?,?)',(rid,task))
+    return DISMISSED_RESULT
+
 def candidates(base, live):
     """Only retired jobs with a durable record and no final receipt."""
     if not (base/'history'/'history.sqlite3').is_file() or not (base/'synology.sqlite3').is_file():
         return []
     with closing(ro(base/'history'/'history.sqlite3')) as history:
         rows=history.execute('select id,task_id,payload from records where receipt is null').fetchall()
+    skipped=dismissed_ids(base)
     result=[]
     for rid,task,raw in rows:
-        if task in live: continue
+        if task in live or rid in skipped: continue
         try:
             if json.loads(raw).get('subtitle_status') in RECOVERABLE:
                 result.append((rid,task))
@@ -32,6 +70,7 @@ def exact_pair(base,rid,root,identify):
     from moviehub_synology import read_config,result_for
     from moviehub_plex_backup import contained,read_srt
     from subtitle_job import decode_srt
+    if rid in dismissed_ids(base): raise ValueError('Tracking was cancelled')
     with closing(ro(base/'history'/'history.sqlite3')) as history:
         rows=history.execute('select task_id,infohash,receipt,payload from records where id=?',(rid,)).fetchall()
     if len(rows)!=1: raise ValueError('No unique history record')
