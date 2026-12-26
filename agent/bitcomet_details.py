@@ -9,7 +9,7 @@ ROOT=Path(r'E:\Peliculas')
 
 HTTP_VIDEO={'.mp4','.mkv','.avi','.mov','.m4v','.webm','.ts','.mpg','.mpeg'}
 def is_http(row):
-    return str(row.get('type','')).upper() in ('HTTP','HTTP/FTP')
+    return str(row.get('type','')).upper() in ('HTTP','HTTPS','HTTP/FTP')
 
 def http_identity(task,row):
     # HTTP tasks have no torrent infohash. Derive a separate identity from
