@@ -139,12 +139,28 @@ def scan(root, selected, root_name, approval=None):
         return projection(root,selected,root_name) or ('clear','')
     return ('version',fingerprint+' | '+names)
 
-def check(selected, root_name, approval=None, timeout=15):
+def scan_direct(root, selected, root_name, approval=None):
+    # Direct editions may not contain a year. Do not infer one or reject them:
+    # still require a free exact destination and no duplicate video basename.
+    if not root.is_dir(): raise OSError('NAS no disponible')
+    if all(identity(n) for n in selected):
+        return scan(root,selected,root_name,approval)
+    collision=projection(root,selected,root_name)
+    if collision: return collision
+    wanted={normalized(PureWindowsPath(n).name) for n in selected}
+    for base,dirs,files in os.walk(root,followlinks=False,onerror=lambda e: (_ for _ in ()).throw(e)):
+        dirs[:]=[d for d in dirs if not d.startswith(('@','.','#')) and d!='MovieHub-Respaldo-subtitulos']
+        for name in files:
+            if normalized(name) in wanted:
+                return ('duplicate','Ya existe el mismo nombre de video en el NAS: '+name)
+    return ('clear','')
+
+def check(selected, root_name, approval=None, timeout=15, direct=False):
     global _future
     with LOCK:
         if _future is not None and not _future.done():
             return ('unavailable','La consulta anterior al NAS sigue pendiente; vuelve a intentar.')
-        _future=POOL.submit(lambda:scan(load_nas(),selected,root_name,approval))
+        _future=POOL.submit(lambda:(scan_direct if direct else scan)(load_nas(),selected,root_name,approval))
         future=_future
     try:
         return future.result(timeout=timeout)
