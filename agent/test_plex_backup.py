@@ -5,6 +5,7 @@ import unittest
 import sys
 import types
 from pathlib import Path
+from contextlib import closing
 from unittest.mock import patch
 from moviehub_plex_backup import migrate, archive_path, archived, sha, store
 from subtitle_job import prepare_language_pair, finish_language_pair
@@ -127,6 +128,7 @@ class MonitorTests(unittest.TestCase):
             v.with_suffix('.spa.srt').write_bytes(ES)
             en=v.with_suffix('.eng.srt');en.write_bytes(EN)
             db=sqlite3.connect(':memory:')
+            self.addCleanup(db.close)
             db.execute('create table media(id text, payload text)')
             db.execute('create table plex_archive(id text primary key, checked_at text, status text)')
             db.execute('insert into media values(?,?)',('abc',json.dumps([{'path':str(rel),'size':5,'video':True}])))
@@ -145,10 +147,10 @@ class MonitorTests(unittest.TestCase):
             sp=video.with_suffix('.spa.srt');sp.write_bytes(ES)
             items=m.media_manifest([video],nas)
             history=root/'history.sqlite3'
-            with sqlite3.connect(history) as hist:
+            with closing(sqlite3.connect(history)) as hist, hist:
                 hist.execute('create table records(id text primary key,task_id text,receipt text,payload text,dirty integer)')
                 hist.execute('insert into records values(?,?,?,?,?)',('abc','1',None,json.dumps({'subtitle_status':'not_checked','title':'Film'}),0))
-            with sqlite3.connect(':memory:') as db:
+            with closing(sqlite3.connect(':memory:')) as db, db:
                 db.execute('create table media(id text primary key,task_id text,payload text,subtitle_status text,checked_at text,verified integer default 0)')
                 m.save_manifest(db,'abc','1',items,'not_checked')
                 before=m.result_for(items,nas,'not_checked')
@@ -163,7 +165,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(result['sync_status'],'verified')
                 self.assertEqual(result['files_verified'],2)
                 self.assertEqual(db.execute('select subtitle_status from media').fetchone()[0],'spanish')
-            with sqlite3.connect(history) as hist:
+            with closing(sqlite3.connect(history)) as hist, hist:
                 payload,dirty=hist.execute('select payload,dirty from records').fetchone()
                 self.assertEqual(json.loads(payload)['subtitle_status'],'spanish')
                 self.assertEqual(dirty,1)
@@ -179,16 +181,48 @@ class MonitorTests(unittest.TestCase):
             items=m.media_manifest([video,sp],nas)
             history=root/'history.sqlite3'
             payload=json.dumps({'subtitle_status':'replaced','title':'Movie'})
-            with sqlite3.connect(history) as hist:
+            with closing(sqlite3.connect(history)) as hist, hist:
                 hist.execute('create table records(id text primary key,task_id text,receipt text,payload text,dirty integer)')
                 hist.execute('insert into records values(?,?,?,?,?)',('abc','1',None,payload,0))
-            with sqlite3.connect(':memory:') as db:
+            with closing(sqlite3.connect(':memory:')) as db, db:
                 db.execute('create table media(id text primary key,task_id text,payload text,subtitle_status text,checked_at text,verified integer default 0)')
                 m.save_manifest(db,'abc','1',items,'not_checked')
                 self.assertIsNone(m.reconcile_retired(db,history,'abc','2',items,'not_checked',nas,identify))
                 self.assertEqual(m.reconcile_retired(db,history,'abc','1',items,'not_checked',nas,identify)['sync_status'],'verified')
                 self.assertEqual(db.execute('select subtitle_status from media').fetchone()[0],'replaced')
-            with sqlite3.connect(history) as hist:
+            with closing(sqlite3.connect(history)) as hist, hist:
                 self.assertEqual(hist.execute('select payload,dirty from records').fetchone(),(payload,0))
+
+    def test_retired_reconciliation_closes_history_connection(self):
+        m=self.monitor()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);nas=root/'NAS';nas.mkdir()
+            video=nas/'Film.mp4';video.write_bytes(b'video')
+            video.with_suffix('.spa.srt').write_bytes(ES)
+            items=m.media_manifest([video],nas)
+            history=root/'history.sqlite3'
+            with closing(sqlite3.connect(history)) as hist, hist:
+                hist.execute('create table records(id text primary key,task_id text,receipt text,payload text,dirty integer)')
+                hist.execute('insert into records values(?,?,?,?,?)',('abc','1',None,json.dumps({'subtitle_status':'not_checked'}),0))
+            with closing(sqlite3.connect(':memory:')) as db, db:
+                db.execute('create table media(id text primary key,task_id text,payload text,subtitle_status text,checked_at text,verified integer default 0)')
+                m.save_manifest(db,'abc','1',items,'not_checked')
+                original_connect=sqlite3.connect
+                connections=[]
+                def track_connection(*args,**kwargs):
+                    connection=original_connect(*args,**kwargs)
+                    connections.append(connection)
+                    return connection
+                with patch.object(m.sqlite3,'connect',side_effect=track_connection):
+                    self.assertIsNone(m.reconcile_retired(db,history,'abc','2',items,'not_checked',nas,identify))
+                    self.assertEqual(m.reconcile_retired(db,history,'abc','1',items,'not_checked',nas,identify)['sync_status'],'verified')
+                self.assertEqual(len(connections),2)
+                # POSIX can unlink open databases; Windows cannot. Assert
+                # closure explicitly so both platforms catch the regression.
+                for connection in connections:
+                    with self.assertRaises(sqlite3.ProgrammingError):
+                        connection.execute('select 1')
+            history.unlink()
+            self.assertFalse(history.exists())
 
 if __name__=='__main__': unittest.main()
