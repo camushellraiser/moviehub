@@ -3,6 +3,7 @@ import hashlib
 import logging
 import re
 from urllib.parse import urlsplit, parse_qs
+from contextlib import closing
 from datetime import datetime, timezone
 from bitcomet_details import BASE, task_inventory, is_http, http_identity
 
@@ -111,7 +112,7 @@ def archive_completed(local,password,worker,device):
         ident=fingerprint(device,task,item)
         if not ident: continue
         try:
-            with sqlite3.connect(history_file,timeout=5) as conn:
+            with closing(sqlite3.connect(history_file,timeout=5)) as conn, conn:
                 record=conn.execute('select payload,dirty from records where id=? and task_id=?',(ident,task)).fetchone()
             if not record or record[1] or json.loads(record[0]).get('subtitle_status')!=status: continue
             details=completed_details(local,password,task)
@@ -128,7 +129,7 @@ def archive_completed(local,password,worker,device):
                 if status=='spanish' and (not selected or selected[1]!='es'): continue
                 if status=='no_supported_language' and (selected or result!='no_supported_language'): continue
             items=media_manifest(files)
-            with sqlite3.connect(worker.state.parent/'synology.sqlite3',timeout=5) as conn:
+            with closing(sqlite3.connect(worker.state.parent/'synology.sqlite3',timeout=5)) as conn, conn:
                 conn.execute('create table if not exists media(id text primary key, task_id text, payload text, subtitle_status text, checked_at text, verified integer default 0)')
                 save_manifest(conn,ident,task,items,status)
             fresh=task_inventory(local,password).get(task)
