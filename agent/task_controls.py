@@ -7,6 +7,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from bitcomet_details import BASE, task_inventory, is_http, http_identity
 
+class RemovalDeferred(ValueError):
+    pass
+
 ACTIONS={'pause','resume','remove','retry'}
 RETRYABLE={'error','waiting','auth_error','replacement_waiting','replacement_review','waiting_files','review_language'}
 
@@ -55,6 +58,18 @@ def execute(local,password,worker,device,job):
     if not 0<=age<=300: raise ValueError('Solicitud caducada; vuelve a pulsar el botón')
     inventory=task_inventory(local,password)
     row=inventory.get(task)
+    if row is None and action=='remove':
+        # Same authenticated command queue, but an already-retired history
+        # record can be dismissed without calling any BitComet delete endpoint.
+        from moviehub_retired import dismiss,tracking_identity
+        tracking_identity(worker.state.parent,job['expected_fingerprint'],task)
+        if worker.busy_for(task):
+            worker.request_cancel(task)
+            raise RemovalDeferred('Esperando un punto seguro de los subtítulos')
+        if task in task_inventory(local,password):
+            raise ValueError('La tarea volvió a aparecer; actualiza MovieHub')
+        return dismiss(worker.state.parent,job['expected_fingerprint'],task,
+                       before_commit=lambda h:worker.cancel_journals(task,h))
     if not row or fingerprint(device,task,row)!=job['expected_fingerprint']:
         raise ValueError('La tarea ya no existe o cambió de identidad')
     complete=row['progress_permillage']=='1000'
@@ -70,14 +85,16 @@ def execute(local,password,worker,device,job):
         endpoint='/panel/task_action'
         params={'id':task,'action':'stop' if action=='pause' else 'start'}
     else:
-        if worker.busy_for(task) or worker.journals_for(task):
-            raise ValueError('Subtítulo en procesamiento; espera o reintenta la sustitución')
+        if worker.busy_for(task):
+            worker.request_cancel(task)
+            raise RemovalDeferred('Esperando un punto seguro de los subtítulos')
         endpoint='/panel/task_delete'
         # No operation that deletes downloaded files is exposed.
         params={'id':task,'action':'delete_task'}
     fresh=task_inventory(local,password).get(task)
     if not fresh or fingerprint(device,task,fresh)!=job['expected_fingerprint']:
         raise ValueError('La tarea cambió antes de la acción')
+    if action=='remove': worker.cancel_journals(task,fresh.get('infohash',''))
     if action in ('pause','resume') and (fresh['progress_permillage']=='1000' or fresh['state'] not in ('running','stopped')):
         raise ValueError('El estado de la descarga cambió')
     r=local.get(BASE+endpoint,params=params,auth=('moviehub',password),timeout=15,allow_redirects=False)
@@ -86,6 +103,14 @@ def execute(local,password,worker,device,job):
     after=task_inventory(local,password).get(task)
     if action=='remove':
         if after is not None: raise ValueError('BitComet no confirmó la retirada de la tarea')
+        # If a completed download had a history record, explicit removal also
+        # cancels its subsequent monitoring/recovery.
+        from pathlib import Path
+        if isinstance(worker.state,Path):
+            from moviehub_retired import dismiss
+            import sqlite3
+            try: dismiss(worker.state.parent,job['expected_fingerprint'],task,require_manifest=False)
+            except (ValueError,OSError,sqlite3.Error): logging.warning('Removed task has no confirmed local tracking cancellation')
         return 'Tarea eliminada; archivos conservados'
     if not after or fingerprint(device,task,after)!=job['expected_fingerprint'] or after['state']!=expected:
         raise ValueError('No se confirmó el estado solicitado; consulta BitComet')
@@ -188,10 +213,15 @@ def process_controls(session,local,token,url,key,owner,device,password,worker,ro
             if claim.json():
                 status='done'
                 try: result=execute(local,password,worker,device,job)
+                except RemovalDeferred as exc:
+                    status='pending'
+                    result=str(exc)
                 except Exception as exc:
                     status='review'
                     result=str(exc)[:180] if isinstance(exc,ValueError) else 'No se confirmó la acción; verifica BitComet'
                     logging.warning('Task control failed: %s',type(exc).__name__)
+                if status!='pending' and job.get('action')=='remove':
+                    worker.release_cancel(str(job['task_id']))
                 session.patch(endpoint,headers=headers,params={**scope,'id':'eq.'+job['id'],'status':'eq.processing'},
                               json={'status':status,'result':result},timeout=10).raise_for_status()
                 # Refresh the list after the action, not the pre-action snapshot.
