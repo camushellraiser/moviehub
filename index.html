@@ -218,7 +218,12 @@ async function loadSynology(keys,includePending=false){
  if(includePending){
   const pending=replies.at(-1)?.data||[];
   const activeKeys=new Set(rows.map(t=>t.control_fingerprint).filter(Boolean));
-  const orphanKeys=pending.filter(x=>!activeKeys.has(x.history_id)).map(x=>x.history_id);
+  let orphanKeys=pending.filter(x=>!activeKeys.has(x.history_id)).map(x=>x.history_id);
+  if(orphanKeys.length){
+   const removed=await db.from('moviehub_actions').select('expected_fingerprint').eq('action','remove').eq('status','done').in('expected_fingerprint',orphanKeys);
+   if(session?.user?.id!==active)return;
+   if(!removed.error){const dismissed=new Set((removed.data||[]).map(x=>x.expected_fingerprint));orphanKeys=orphanKeys.filter(k=>!dismissed.has(k));}
+  }
   syncOrphans=[];
   if(orphanKeys.length){
    const h=await db.from('moviehub_history').select('history_id,title,quality,subtitle_status').in('history_id',orphanKeys);
@@ -229,10 +234,10 @@ async function loadSynology(keys,includePending=false){
 }
 function renderSynologyOrphans(list,q){
  if(!syncReady)return;
- const items=syncOrphans.filter(h=>String(h.title||'').toLowerCase().includes(q));
+ const items=syncOrphans.filter(h=>String(h.title||'').toLowerCase().includes(q)&&!actionRows.some(j=>j.expected_fingerprint===h.history_id&&j.action==='remove'&&j.status==='done'));
  if(!items.length)return;
  const title=document.createElement('h3');title.textContent='En seguimiento · Synology';list.append(title);
- for(const h of items){const a=document.createElement('article');a.append(movieHeader(movieInfo(h.title,h.quality)));const p=document.createElement('p');p.textContent='Tarea retirada de BitComet · seguimiento desde Historial';a.append(p);appendSynology(a,h.history_id);list.append(a);}
+ for(const h of items){const a=document.createElement('article');a.append(movieHeader(movieInfo(h.title,h.quality)));const p=document.createElement('p');p.textContent='Tarea retirada de BitComet · seguimiento desde Historial';a.append(p);appendSynology(a,h.history_id);orphanControls(h,a);list.append(a);}
 }
 let historyPage=0,historyTotal=0,historyRows=[],historyRequest=0,historyTimer;
 const historySize=20;
@@ -289,7 +294,7 @@ dash.querySelector('#historyPrev').onclick=()=>{if(historyPage>0){historyPage--;
 dash.querySelector('#historyNext').onclick=()=>{if((historyPage+1)*historySize<historyTotal){historyPage++;refreshHistory()}};
 let liveTaskIds=null,controlsReady=false,deviceOnline=false,actionRows=[],localPending=new Map();
 const retryStates=new Set(['error','waiting','auth_error','replacement_waiting','replacement_review','waiting_files','review_language']);
-const lockedStates=new Set(['translating','finalizing','replacement_waiting']);
+const safePointStates=new Set(['translating','finalizing','replacement_waiting']);
 const isMagnet=t=>String(t.name||'').toLowerCase().startsWith('magnet:?');
 function displayName(t){
  if(!isMagnet(t))return t.name;
@@ -316,19 +321,33 @@ function controlsFor(task,article){
   if(pct(task)<100&&task.control_state==='running')add('pause');
   if(pct(task)<100&&task.control_state==='stopped')add('resume');
   if(retryStates.has(task.subtitle_status)&&pct(task)>=100)add('retry');
-  add('remove',lockedStates.has(task.subtitle_status));
+  add('remove');
   article.append(box);
   const note=document.createElement('p');note.className='control-note';note.setAttribute('role','status');
   if(current){const display=actionDisplay(current,task);note.dataset.status=display.status;note.textContent=actionNames[current.action]+' · '+({pending:'En cola',processing:'Procesando',done:'Confirmado',review:'Requiere revisión'}[display.status]||display.status)+(display.result?' · '+display.result:'');}
   else if(pending)note.textContent='Enviando solicitud…';
   else if(!freshTask(task))note.textContent='Esperando confirmación reciente de HP.';
-  else if(lockedStates.has(task.subtitle_status))note.textContent='Eliminación protegida mientras se procesan los subtítulos.';
+  else if(safePointStates.has(task.subtitle_status))note.textContent='Si eliminas la tarea, HP esperará a un punto seguro. Los archivos se conservan.';
   else note.textContent='Eliminar tarea conserva todos los archivos descargados.';
   article.append(note)
 }
-async function sendAction(task,action){
-  if(!session||!controlsReady||!freshTask(task)||localPending.has(task.control_fingerprint))return;
-  if(action==='remove'&&!confirm('¿Eliminar esta tarea de BitComet sin borrar sus archivos?\n\n'+displayName(task)))return;
+function canDismissOrphan(task){
+ return !!(deviceOnline&&liveTaskIds!==null&&!liveTaskIds.has(String(task.task_id))&&task.control_fingerprint);
+}
+function orphanControls(h,article){
+ if(!controlsReady)return;
+ const item=syncRows.get(h.history_id);if(!item)return;
+ const task={task_id:String(item.task_id),control_fingerprint:h.history_id,name:h.title};
+ const current=latestAction(task),pending=localPending.has(task.control_fingerprint)||['pending','processing'].includes(current?.status);
+ const box=document.createElement('div');box.className='task-actions';
+ const b=document.createElement('button');b.type='button';b.className='remove';b.textContent='Eliminar tarea';b.disabled=pending||!canDismissOrphan(task);b.onclick=()=>sendAction(task,'remove',true);box.append(b);article.append(box);
+ const note=document.createElement('p');note.className='control-note';note.setAttribute('role','status');
+ note.textContent=current?.result|| (pending?'Esperando confirmación de HP.':'Cancela el seguimiento. La película, sus subtítulos y el historial se conservan.');
+ article.append(note);
+}
+async function sendAction(task,action,retired=false){
+  if(!session||!controlsReady||!(retired?canDismissOrphan(task):freshTask(task))||localPending.has(task.control_fingerprint))return;
+  if(action==='remove'&&!confirm((retired?'¿Cancelar el seguimiento sin borrar archivos ni historial?':'¿Eliminar esta tarea de BitComet sin borrar sus archivos?')+'\n\n'+displayName(task)))return;
   localPending.set(task.control_fingerprint,null);render();
   try{
     const {data,error}=await db.from('moviehub_actions').insert({task_id:String(task.task_id),expected_fingerprint:task.control_fingerprint,action}).select('id').single();
