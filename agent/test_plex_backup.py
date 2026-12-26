@@ -137,4 +137,58 @@ class MonitorTests(unittest.TestCase):
             self.assertTrue(archived(nas,rel,sha(EN),len(EN)))
             self.assertEqual(db.execute('select status from plex_archive').fetchone()[0],'archived')
 
+    def test_retired_stale_nas_state_reconciles_only_exact_spanish(self):
+        m=self.monitor()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);nas=root/'NAS';nas.mkdir()
+            video=nas/'Film.mp4';video.write_bytes(b'video')
+            sp=video.with_suffix('.spa.srt');sp.write_bytes(ES)
+            items=m.media_manifest([video],nas)
+            history=root/'history.sqlite3'
+            with sqlite3.connect(history) as hist:
+                hist.execute('create table records(id text primary key,task_id text,receipt text,payload text,dirty integer)')
+                hist.execute('insert into records values(?,?,?,?,?)',('abc','1',None,json.dumps({'subtitle_status':'not_checked','title':'Film'}),0))
+            with sqlite3.connect(':memory:') as db:
+                db.execute('create table media(id text primary key,task_id text,payload text,subtitle_status text,checked_at text,verified integer default 0)')
+                m.save_manifest(db,'abc','1',items,'not_checked')
+                before=m.result_for(items,nas,'not_checked')
+                self.assertEqual((before['sync_status'], before['files_verified']),('waiting_subtitles',1))
+                sp.write_bytes(EN)
+                self.assertIsNone(m.reconcile_retired(db,history,'abc','1',items,'not_checked',nas,identify))
+                sp.write_bytes(ES)
+                video.write_bytes(b'wrong video')
+                self.assertIsNone(m.reconcile_retired(db,history,'abc','1',items,'not_checked',nas,identify))
+                video.write_bytes(b'video')
+                result=m.reconcile_retired(db,history,'abc','1',items,'not_checked',nas,identify)
+                self.assertEqual(result['sync_status'],'verified')
+                self.assertEqual(result['files_verified'],2)
+                self.assertEqual(db.execute('select subtitle_status from media').fetchone()[0],'spanish')
+            with sqlite3.connect(history) as hist:
+                payload,dirty=hist.execute('select payload,dirty from records').fetchone()
+                self.assertEqual(json.loads(payload)['subtitle_status'],'spanish')
+                self.assertEqual(dirty,1)
+            self.assertEqual(video.read_bytes(),b'video')
+            self.assertEqual(sp.read_bytes(),ES)
+
+    def test_retired_history_final_status_not_downgraded(self):
+        m=self.monitor()
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);nas=root/'NAS';nas.mkdir()
+            video=nas/'Movie.mp4';video.write_bytes(b'video')
+            sp=video.with_suffix('.spa.srt');sp.write_bytes(ES)
+            items=m.media_manifest([video,sp],nas)
+            history=root/'history.sqlite3'
+            payload=json.dumps({'subtitle_status':'replaced','title':'Movie'})
+            with sqlite3.connect(history) as hist:
+                hist.execute('create table records(id text primary key,task_id text,receipt text,payload text,dirty integer)')
+                hist.execute('insert into records values(?,?,?,?,?)',('abc','1',None,payload,0))
+            with sqlite3.connect(':memory:') as db:
+                db.execute('create table media(id text primary key,task_id text,payload text,subtitle_status text,checked_at text,verified integer default 0)')
+                m.save_manifest(db,'abc','1',items,'not_checked')
+                self.assertIsNone(m.reconcile_retired(db,history,'abc','2',items,'not_checked',nas,identify))
+                self.assertEqual(m.reconcile_retired(db,history,'abc','1',items,'not_checked',nas,identify)['sync_status'],'verified')
+                self.assertEqual(db.execute('select subtitle_status from media').fetchone()[0],'replaced')
+            with sqlite3.connect(history) as hist:
+                self.assertEqual(hist.execute('select payload,dirty from records').fetchone(),(payload,0))
+
 if __name__=='__main__': unittest.main()
