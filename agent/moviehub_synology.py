@@ -192,12 +192,16 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
     with closing(sqlite3.connect(cache, timeout=5)) as conn, conn, requests.Session() as local, requests.Session() as remote:
         local.trust_env = False
         conn.execute('create table if not exists media(id text primary key, task_id text, payload text, subtitle_status text, checked_at text, verified integer default 0)')
+        conn.execute('create table if not exists dismissed(id text primary key, task_id text not null)')
+        conn.commit()
         # History is durable even if BitComet retires a translated task.
         history_file = state.parent / 'history' / 'history.sqlite3'
         if not history_file.is_file():
             return
         with closing(sqlite3.connect(history_file,timeout=5)) as hist, hist:
             records = hist.execute('select id,task_id,infohash,receipt,payload from records').fetchall()
+        dismissed={r[0] for r in conn.execute('select id from dismissed')}
+        records=[r for r in records if r[0] not in dismissed]
         by_task = {}
         receipt_data={}
         for ident,task,h,receipt,payload in records:
@@ -256,8 +260,9 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
         except Exception:
             logging.exception('English backup cycle paused safely')
         # Rotate incomplete records; completed verification remains in history.
-        pending=conn.execute('select id,task_id,payload,subtitle_status from media where verified=0 order by checked_at is not null, checked_at limit 25').fetchall()
+        pending=conn.execute('select id,task_id,payload,subtitle_status from media where verified=0 and not exists(select 1 from dismissed where dismissed.id=media.id) order by checked_at is not null, checked_at limit 25').fetchall()
         for rid,task,raw,sub in pending:
+            if conn.execute('select 1 from dismissed where id=?',(rid,)).fetchone(): continue
             items=json.loads(raw)
             try:
                 result=result_for(items,nas,sub)
@@ -309,6 +314,8 @@ def archive_cycle(conn,records,receipt_data,nas,local,password,inventory):
     # A rotating pass guarantees that a late Synology copy will be picked up
     # again. Only touch exact recorded media paths; no title-only guesses.
     for _,rid in sorted(candidates)[:12]:
+        if (conn.execute("select 1 from sqlite_master where type='table' and name='dismissed'").fetchone() and
+                conn.execute('select 1 from dismissed where id=?',(rid,)).fetchone()): continue
         status='no_exact_path'
         try:
             if rid in receipt_data:
