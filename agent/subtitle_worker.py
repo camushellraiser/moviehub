@@ -293,6 +293,9 @@ class SubtitleWorker:
                     self.defer_resume(task,'waiting_files')
                 else:
                     self.report(task,'no_subtitles')
+                    if details.get('kind')=='HTTP':
+                        self.retry_at[task]=time.monotonic()+60
+                        self.seen.discard(task)
                 return
             video=videos[0]
             # New markers bind the verified English source itself, not merely
@@ -312,6 +315,9 @@ class SubtitleWorker:
                     self.defer_resume(task,'queued_retry',checkpoint)
                 else:
                     self.report(task,status)
+                    if details.get('kind')=='HTTP':
+                        self.retry_at[task]=time.monotonic()+60
+                        self.seen.discard(task)
                 return
             source,language,count=selected
             english=None
