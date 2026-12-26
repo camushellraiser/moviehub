@@ -289,7 +289,7 @@ dash.querySelector('#historyPrev').onclick=()=>{if(historyPage>0){historyPage--;
 dash.querySelector('#historyNext').onclick=()=>{if((historyPage+1)*historySize<historyTotal){historyPage++;refreshHistory()}};
 let liveTaskIds=null,controlsReady=false,deviceOnline=false,actionRows=[],localPending=new Map();
 const retryStates=new Set(['error','waiting','auth_error','replacement_waiting','replacement_review','waiting_files','review_language']);
-const lockedStates=new Set(['translating','finalizing','replacement_waiting','queued_retry']);
+const lockedStates=new Set(['translating','finalizing','replacement_waiting']);
 const isMagnet=t=>String(t.name||'').toLowerCase().startsWith('magnet:?');
 function displayName(t){
  if(!isMagnet(t))return t.name;
