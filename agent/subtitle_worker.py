@@ -109,6 +109,9 @@ class SubtitleWorker:
         self.progress={}
         self.state=Path.home()/'.moviehub'/'subtitles'
         self.journal_retry={}
+        self.retired_retry={}
+        self.retired_attempts={}
+        self.retired_scan_at=0.0
     def report(self,task,status,done=0,total=0):
         self.progress[task]=dict(subtitle_status=status,subtitle_done=done,subtitle_total=total)
     def snapshot(self,rows):
@@ -140,7 +143,39 @@ class SubtitleWorker:
             self.seen.add(task)
             self.active_task=task
             self.future=self.pool.submit(self.safe_run,task)
-            break
+            return
+        base=self.state.parent
+        if (time.monotonic()>=self.retired_scan_at and
+                (base/'history'/'history.sqlite3').is_file() and (base/'synology.sqlite3').is_file()):
+            self.retired_scan_at=time.monotonic()+60
+            self.future=self.pool.submit(self.safe_recover_retired)
+    def safe_recover_retired(self):
+        # Same serial worker as live translations; no competing journals.
+        from bitcomet_details import task_inventory
+        from moviehub_retired import candidates,recover
+        with requests.Session() as local:
+            local.trust_env=False
+            inventory=lambda:task_inventory(local,self.password)
+            for rid,task in candidates(self.state.parent,inventory()):
+                if time.monotonic()<self.retired_retry.get(rid,0): continue
+                try:
+                    if self.journals_for(task): continue
+                    self.active_task=task
+                    journal=recover(self.state.parent,rid,ROOT,subtitle_language,inventory,
+                        lambda status,done,total:logging.info('Retired subtitle retry: %s %s/%s',status,done,total))
+                    if journal: self.safe_finalize(journal)
+                    self.retired_attempts.pop(rid,None)
+                    self.retired_retry[rid]=time.monotonic()+300
+                except Exception as exc:
+                    attempt=self.retired_attempts.get(rid,0)
+                    delay=QUALITY_RETRY_DELAYS[min(attempt,len(QUALITY_RETRY_DELAYS)-1)]
+                    self.retired_attempts[rid]=min(attempt+1,len(QUALITY_RETRY_DELAYS))
+                    self.retired_retry[rid]=time.monotonic()+delay
+                    logging.warning('Retired subtitle retry deferred (%s); next attempt in %ss',type(exc).__name__,delay)
+                finally:
+                    self.active_task=None
+                # At most one recovery attempt per scan, so live jobs stay responsive.
+                return
     def resume_marker(self,task):
         task=str(task)
         if not task.isdigit(): raise ValueError('Invalid task ID')
@@ -204,8 +239,13 @@ class SubtitleWorker:
             logging.warning('Subtitle service unavailable; retry scheduled (HTTP %s)',code)
         except Exception:
             previous=self.progress.get(task,{})
-            self.report(task,'error',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
-            logging.exception('Subtitle task failed')
+            attempt=self.quality_retries.get(task,0)
+            delay=QUALITY_RETRY_DELAYS[min(attempt,len(QUALITY_RETRY_DELAYS)-1)]
+            self.quality_retries[task]=min(attempt+1,len(QUALITY_RETRY_DELAYS))
+            self.retry_at[task]=time.monotonic()+delay
+            self.seen.discard(task)
+            self.report(task,'queued_retry',previous.get('subtitle_done',0),previous.get('subtitle_total',0))
+            logging.exception('Subtitle task failed; retry scheduled in %ss',delay)
     def safe_finalize(self,journal):
         task=None
         total=0
@@ -221,7 +261,7 @@ class SubtitleWorker:
             with requests.Session() as local:
                 local.trust_env=False
                 finish_language_pair(journal,ROOT,lambda task,infohash,folder,allow_remove:
-                                   retire_only(local,self.password,task,infohash,folder,allow_remove))
+                                   retire_only(local,self.password,task,infohash,folder,allow_remove and not data.get('retired_recovery')))
             self.report(task,data['subtitle_status'],total,total)
             self.clear_resume(task)
             self.journal_retry.pop(journal,None)
