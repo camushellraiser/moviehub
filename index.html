@@ -18,6 +18,16 @@
 .device-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}.device-pair>div{background:#141927;border:1px solid #343c50;border-radius:12px;padding:12px}.device-pair p{font-size:13px;margin:5px 0 0;overflow-wrap:anywhere}.device-pair p.online{color:#65d9a5}.movie-notices{margin:10px 0 14px;padding:12px;border:1px solid #343c50;border-radius:12px;background:#141927}.movie-notices summary{cursor:pointer;font-size:14px;font-weight:600;color:#e4deff}.movie-notices button{font-size:12px;padding:9px;margin-top:8px}.movie-notices p{font-size:13px}.movie-notices input{font-size:14px}.movie-heading{display:flex;gap:14px;align-items:flex-start;margin:0 0 12px;min-width:0}.movie-heading-body{min-width:0;flex:1}.movie-heading h3{font-size:clamp(17px,4.5vw,22px);line-height:1.25;overflow-wrap:anywhere;margin:2px 0 10px}.movie-poster{width:76px;aspect-ratio:2/3;flex:none;background:linear-gradient(145deg,#30314b,#15192a);border:1px solid #42435e;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:27px;color:#8175b1;overflow:hidden}.movie-poster a,.movie-poster img{width:100%;height:100%;display:block}.movie-poster img{object-fit:cover}.movie-tags{display:flex;flex-wrap:wrap;gap:5px}.movie-tags span{padding:4px 7px;font-size:11px;font-weight:600;line-height:1.2;background:#252a40;color:#cfc7ff;border:1px solid #41445d;border-radius:6px}.movie-file-detail{font-size:12px;color:#aab2c7;margin:8px 0}.movie-file-detail summary{cursor:pointer}.movie-file-detail p{font-size:12px;overflow-wrap:anywhere}.history-card .movie-heading h3{margin:2px 0 8px}@media(max-width:380px){.movie-heading{gap:10px}.movie-poster{width:62px}.device-pair>div{padding:9px}}@media(min-width:700px){.movie-poster{width:92px}}
 </style><style>.import-preview{border:1px solid #41445d;border-radius:14px;background:#141927;padding:14px;margin:12px 0}.import-preview .movie-heading{margin:0}</style><style>.spanish-library{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;margin:12px 0 8px;text-align:left;background:#1b332f;border-color:#386353;color:#8de2bb;padding:12px 14px;font-weight:600}.spanish-library small{color:#bfd9cc;font-size:12px;font-weight:400}</style><style>#hubtabs button{min-height:48px;padding:10px 3px;line-height:1.2}#historyFilter[hidden]+*{min-width:0}.history-tools:has(#historyFilter[hidden]){grid-template-columns:1fr}</style></head><body><main><header><img src="icon.svg" alt=""><div><h1>MovieHub</h1><small>Personal download manager</small></div></header><section><small>HP Desktop · Conexión pendiente</small><h2>Tu centro de descargas</h2><p>Gestiona archivos autorizados desde tu iPhone. Tu carpeta de destino seguirá siendo Películas.</p></section><nav aria-label="Secciones"><button aria-selected="true" data-tab="explorar">Explorar</button><button aria-selected="false" data-tab="descargas">Descargas</button><button aria-selected="false" data-tab="historial">Historial</button></nav><section id="panel" aria-live="polite"><h2>Explorar</h2><p>Catálogo pendiente de conectar. No hay descargas activas desde MovieHub.</p></section><footer>Developed by A.L.</footer></main><script>const views={explorar:['Explorar','Catálogo pendiente de conectar.'],descargas:['Descargas','El agente de Windows todavía no está conectado.'],historial:['Historial','No hay historial disponible hasta conectar el agente.']};document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-selected',String(x===b)));const v=views[b.dataset.tab];document.querySelector('#panel h2').textContent=v[0];document.querySelector('#panel p').textContent=v[1]});</script><script type="module">
 import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+// Keep a signature of the static document BEFORE the dashboard is built.
+// Compare immutable HTML sources rather than a manually maintained version number.
+function movieHubSourceSignature(doc){
+ return JSON.stringify({
+  sources:Array.from(doc.querySelectorAll('head meta,head link,head title,style,script'),node=>node.outerHTML),
+  shell:doc.querySelector('main')?.innerHTML||''
+ });
+}
+const movieHubRunningSource=movieHubSourceSignature(document);
 const db=createClient('https://nqmqqpbnjwohysdloydf.supabase.co','sb_publishable_RtDpTKzuxTMhEccKEY9GdA_qy026x0c');
 const main=document.querySelector('main'), nav=main.querySelector('nav'), panel=document.querySelector('#panel'), hero=main.querySelector('section');
 nav.hidden=true;nav.style.display='none';panel.hidden=true;hero.hidden=true;
@@ -516,7 +526,71 @@ function setupPosterSettings(){
 setupPosterSettings();
 
 login.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,button=f.querySelector('button'),msg=login.querySelector('#message');button.disabled=true;msg.textContent='Conectando…';try{const {error}=await db.auth.signInWithPassword({email:f.querySelector('[type=email]').value,password:f.querySelector('[type=password]').value});if(error)throw error;f.querySelector('[type=password]').value='';msg.textContent=''}catch(e){msg.textContent=e.message}finally{button.disabled=false}};
-dash.querySelector('#refresh').onclick=refresh;dash.querySelector('#logout').onclick=async()=>{await db.auth.signOut()};db.auth.onAuthStateChange((event,s)=>setTimeout(()=>show(s),0));setInterval(refresh,15000);
+
+// GitHub Pages can keep an old navigation cached in a standalone iOS web app.
+// Fetch a fresh copy of the HTML without executing it; reload only on a real
+// change, and stay within the same origin/scope so Supabase auth survives.
+let updateChecking=null,updatePending=null,lastUpdateCheck=0;
+function movieHubSourceKey(source){let h=2166136261;for(let i=0;i<source.length;i++){h=Math.imul(h^source.charCodeAt(i),16777619);}return (h>>>0).toString(16);}
+function canApplyMovieHubUpdate(){
+ if(document.hidden||busy||sending||localPending.size)return false;
+ if(document.activeElement?.matches('input,textarea,select,[contenteditable="true"]'))return false;
+ if(!login.hidden&&Array.from(login.querySelectorAll('input')).some(el=>el.value))return false;
+ if(session){
+  const view=dash.querySelector('#hubtabs [aria-selected="true"]')?.dataset.view;
+  // Never interrupt a draft, file selection, a retry confirmation or import.
+  if(view==='import'||view==='catalog'||inspectedFile||picker.files?.length)return false;
+ }
+ return true;
+}
+function applyMovieHubUpdate(){
+ if(!updatePending||!canApplyMovieHubUpdate())return false;
+ const url=new URL(window.location.href),now=Date.now();
+ const last=(url.searchParams.get('mh_reload')||'').split('.');
+ // If the CDN returned an older document even after a cache-busted
+ // reload, avoid bouncing repeatedly while it catches up.
+ if(last[0]===updatePending&&now-Number(last[1])<120000)return false;
+ url.searchParams.delete('v');
+ url.searchParams.set('mh_reload',updatePending+'.'+now);
+ updatePending=null;
+ // Replace instead of opening Safari or adding a duplicate history entry.
+ window.location.replace(url.href);
+ return true;
+}
+async function checkMovieHubUpdate(force=false){
+ if(document.hidden)return false;
+ if(updatePending)return applyMovieHubUpdate();
+ if(updateChecking)return updateChecking;
+ if(!force&&Date.now()-lastUpdateCheck<60000)return false;
+ lastUpdateCheck=Date.now();
+ updateChecking=(async()=>{
+  const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),8000);
+  try{
+   const url=new URL('./index.html',window.location.href);
+   url.searchParams.set('mh_check',String(Date.now()));
+   const response=await fetch(url.href,{cache:'no-store',credentials:'same-origin',signal:abort.signal,redirect:'error'});
+   if(!response.ok||!String(response.headers.get('content-type')||'').includes('text/html'))return false;
+   const next=new DOMParser().parseFromString(await response.text(),'text/html');
+   // A CDN error page or login portal must not trigger a reload.
+   if(!next.querySelector('main')||!next.querySelector('script[type="module"]')||!next.title.startsWith('MovieHub'))return false;
+   const source=movieHubSourceSignature(next);
+   if(source===movieHubRunningSource)return false;
+   updatePending=movieHubSourceKey(source);
+   return applyMovieHubUpdate();
+  }catch{return false}
+  finally{clearTimeout(timeout)}
+ })();
+ try{return await updateChecking}finally{updateChecking=null}
+}
+function movieHubOnResume(){
+ if(!document.hidden){void checkMovieHubUpdate();}
+}
+document.addEventListener('visibilitychange',movieHubOnResume);
+window.addEventListener('pageshow',movieHubOnResume);
+window.addEventListener('focus',movieHubOnResume);
+setInterval(movieHubOnResume,300000);
+setInterval(()=>{if(updatePending)applyMovieHubUpdate()},15000);
+dash.querySelector('#refresh').onclick=async()=>{await refresh();await checkMovieHubUpdate(true)};dash.querySelector('#logout').onclick=async()=>{await db.auth.signOut()};db.auth.onAuthStateChange((event,s)=>setTimeout(()=>show(s),0));setInterval(refresh,15000);movieHubOnResume();
 </script></body></html>
 
 
