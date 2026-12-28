@@ -47,13 +47,22 @@ def implicit_prefixed_question(source):
     """
     if not isinstance(source,str) or '?' in source or '\n' in source or '\r' in source:
         return False
-    raw=re.sub(r'<[^>]*>','',source).strip().lower().replace('’',"'")
+    original=re.sub(r'<[^>]*>','',source).strip().replace('’',"'")
+    raw=original.lower()
     if not raw or raw.endswith(('.', '!', ';')) or ANNOTATION.fullmatch(raw):
         return False
     if re.search(r'[.!?;:]',raw):
         return False
-    tokens=re.findall(r"[a-z]+(?:'[a-z]+)?",raw)
+    # A comma-separated name/address can precede an actual question whose
+    # closing punctuation appears in the next cue. Only a title-cased
+    # one/two-word address and an interrogative clause are allowed.
+    # Never treat arbitrary comma-separated statements as questions.
+    address=re.fullmatch(r"([A-Z][a-z]+(?:[-'][A-Z]?[a-z]+)?(?: +[A-Z][a-z]+)?) *, *(.+)", original)
     consumed=False
+    if address:
+        raw=address.group(2).lower()
+        consumed=True
+    tokens=re.findall(r"[a-z]+(?:'[a-z]+)?",raw)
     for _ in range(3):
         prefix=next((p for p in QUESTION_OPENERS if tokens[:len(p)]==list(p)),None)
         if prefix is None: break
