@@ -267,10 +267,11 @@ function renderTiming(card,item){
  if(!['spanish','replaced'].includes(item.subtitle_status))return;
  const t=timingRows.get(item.history_id),pending=timingSending.has(item.history_id)||['pending','processing'].includes(t?.status);
  const stage=document.createElement('div');stage.className='history-result';
- const states={pending:['En cola','working'],processing:['Analizando audio y tiempos','working'],aligned:['Sin desfase significativo detectado','success'],shift:['Posible desfase detectado','review'],corrected:['Corrección aplicada','success'],inconclusive:['Coincidencia insuficiente','review'],review:['Requiere revisión','review']};
+ const detailed=String(t?.detail||'').startsWith('V2 ·');
+ const states={pending:['En cola','working'],processing:['Analizando voz por bloques y tramos','working'],aligned:detailed?['Sin anomalías claras de tiempo','success']:['Análisis general anterior · vuelve a verificar','neutral'],shift:['Desfase general detectado','review'],corrected:detailed?['Corrección verificada por voz','success']:['Corrección anterior · vuelve a verificar','neutral'],inconclusive:['Evidencia insuficiente','review'],review:['Requiere revisión','review']};
  const [label,tone]=states[t?.status]||['Sin verificar','neutral'];
  stage.dataset.tone=tone;stage.textContent='Sincronización de subtítulos · '+label;
- if(t?.detail){const detail=document.createElement('small');detail.textContent=t.detail;stage.append(detail);}
+ if(t?.detail&&t.detail!==label){const detail=document.createElement('small');detail.textContent=t.detail;stage.append(detail);}
  if(t?.checked_at){const date=document.createElement('small');date.textContent=historyDate(t.checked_at);stage.append(date);}
  card.append(stage);
  if(!timingReady)return;
@@ -278,7 +279,7 @@ function renderTiming(card,item){
  const b=document.createElement('button');b.type='button';b.textContent=pending?'Comprobación en curso':'Verificar y corregir sincronización';b.disabled=pending||!deviceOnline;
  b.onclick=async()=>{
   if(!session||timingSending.has(item.history_id))return;
-  if(!confirm('¿Comprobar los tiempos contra el audio? Se aplicará una corrección solo si supera la segunda comprobación. El original se conservará.'))return;
+  if(!confirm('¿Analizar los tiempos por diálogo y tramo contra el audio? Solo se corregirán los desfases fiables; se conservará el original.'))return;
   const owner=session.user.id;timingSending.add(item.history_id);b.disabled=true;b.textContent='Enviando solicitud…';
   try{const {error}=await db.from('moviehub_subsync').insert({history_id:item.history_id,mode:'repair'});if(error)throw error;await refreshHistory();}
   catch(e){if(session?.user?.id===owner)alert('No se pudo enviar la comprobación: '+e.message);}

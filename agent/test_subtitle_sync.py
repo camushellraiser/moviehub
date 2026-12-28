@@ -1,8 +1,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import numpy as np
-from subtitle_sync import assess,mask,retime,cues,stamp,replace_verified
+from subtitle_sync import assess,assess_global,analyze,local_audit,mask,retime,cues,stamp,replace_verified
 
 def content(intervals):
     return ''.join(f'{i+1}\r\n{stamp(a)} --> {stamp(b)}\r\nDiálogo {i+1}\r\n\r\n' for i,(a,b) in enumerate(intervals)).encode()
@@ -31,6 +32,64 @@ class SubtitleTimingTests(unittest.TestCase):
         self.assertEqual(assess(activity,self.intervals).status,'review')
     def test_silence(self):
         self.assertEqual(assess(np.zeros(19000),self.intervals).status,'inconclusive')
+    def test_subsecond_global_offset(self):
+        activity=mask([(a+.6,b+.6) for a,b in self.intervals],19000)
+        result=assess(activity,self.intervals)
+        self.assertEqual(result.status,'shift')
+        self.assertAlmostEqual(result.offset,.6,delta=.15)
+        with patch('subtitle_sync.voice_activity',return_value=activity) as audio:
+            result,new=analyze('sample',content(self.intervals),True)
+        self.assertEqual(result.status,'corrected')
+        self.assertEqual(audio.call_count,1)
+        self.assertEqual(assess(activity,cues(new)).status,'aligned')
+
+    def test_short_local_offset_detected_and_repaired_without_touching_other_cues(self):
+        for start,end,delay in [(800,900,2),(800,850,.7)]:
+            with self.subTest(delay=delay):
+                actual=[(a+delay,b+delay) if start<a<end else (a,b) for a,b in self.intervals]
+                activity=mask(actual,19000)
+                self.assertEqual(assess(activity,self.intervals).status,'review')
+                with patch('subtitle_sync.voice_activity',return_value=activity) as audio:
+                    result,new=analyze('sample',content(self.intervals),True)
+                self.assertEqual(result.status,'corrected')
+                self.assertEqual(audio.call_count,1)
+                self.assertEqual(assess(activity,cues(new)).status,'aligned')
+                for before,after in zip(self.intervals,cues(new)):
+                    if not start<before[0]<end:
+                        self.assertAlmostEqual(before[0],after[0],delta=.001)
+                        self.assertAlmostEqual(before[1],after[1],delta=.001)
+                self.assertEqual(new.count(b'\r\n'),content(self.intervals).count(b'\r\n'))
+
+    def test_isolated_bad_cue_flagged_but_not_guessed(self):
+        actual=self.intervals.copy();a,b=actual[90];actual[90]=(a+2,b+2)
+        activity=mask(actual,19000)
+        self.assertEqual(assess_global(activity,self.intervals).status,'aligned')
+        result=assess(activity,self.intervals)
+        self.assertEqual(result.status,'review')
+        self.assertIn('posible desfase',result.detail)
+        with patch('subtitle_sync.voice_activity',return_value=activity):
+            flagged,new=analyze('sample',content(self.intervals),True)
+        self.assertEqual(flagged.status,'review');self.assertIsNone(new)
+
+    def test_possible_missing_dialogue(self):
+        activity=mask(self.intervals,19000)
+        omitted=self.intervals[:90]+self.intervals[91:]
+        result=assess(activity,omitted)
+        self.assertEqual(result.status,'review')
+        self.assertIn('huecos con posible voz',result.detail)
+
+    def test_aligned_never_claims_text_was_checked(self):
+        result=assess(mask(self.intervals,19000),self.intervals)
+        self.assertIn('texto no comprobado',result.detail)
+        self.assertIn('bloques medidos',result.detail)
+
+    def test_continuous_nonspecific_activity_is_inconclusive(self):
+        self.assertEqual(assess(np.ones(19000),self.intervals).status,'inconclusive')
+
+    def test_outside_movie_is_not_green(self):
+        wrong=self.intervals+[(2000,2001)]
+        self.assertEqual(assess(mask(self.intervals,19000),wrong).status,'review')
+
     def test_backup_and_concurrent_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/'film.spa.srt';raw=content(self.intervals);p.write_bytes(raw)
