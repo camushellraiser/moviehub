@@ -195,10 +195,33 @@ nasRetry.onclick=async()=>{
 
 let syncRows=new Map(),syncReady=false,syncOrphans=[];
 const syncFields='history_id,task_id,sync_status,files_total,files_verified,bytes_total,bytes_verified,checked_at';
-function appendSynology(card,key){
- const item=syncRows.get(key);
+// The repair result is a snapshot: an old 3/3 count cannot confirm a new SRT.
+function repairNasState(t,sync,history){
+ const detail=String(t?.detail||''),suffix=' · HP: esperando copia de Synology';
+ if(t?.status!=='corrected'||!detail.endsWith(suffix))return null;
+ const rebuilt=detail.startsWith('V3 · Regenerado desde inglés');
+ const finished=Date.parse(t.checked_at),started=Date.parse(t.started_at),processed=Date.parse(history?.processed_at);
+ // The rebuild history is recorded after replacing the SRT and resetting
+ // its NAS verification. It can precede the final job report slightly.
+ const after=rebuilt&&history?.subtitle_status==='replaced'&&Number.isFinite(started)&&Number.isFinite(finished)&&processed>=started&&processed<=finished?processed:finished;
+ const checked=Date.parse(sync?.checked_at);
+ const fresh=Number.isFinite(after)&&Number.isFinite(checked)&&checked>=after;
+ const total=Number(sync?.files_total),confirmed=Number(sync?.files_verified);
+ const done=fresh&&sync?.sync_status==='verified'&&total>0&&confirmed===total;
+ const status=done?'confirmed':fresh&&sync?.sync_status==='nas_unavailable'?'unavailable':'pending';
+ const message=done?'NAS: copia corregida confirmada':status==='unavailable'?'NAS no disponible para confirmar la copia corregida':'HP: SRT corregido; esperando confirmación del NAS';
+ return {status,fresh,detail:detail.slice(0,-suffix.length)+' · '+message};
+}
+function appendSynology(card,key,history=null){
+ const item=syncRows.get(key),repair=history?repairNasState(timingRows.get(key),item,history):null;
  const section=document.createElement('div');section.className='nas-stage';
  const heading=document.createElement('p');heading.className='nas-heading';
+ if(repair&&!repair.fresh){
+  heading.textContent='Synology · Pendiente de confirmar el SRT corregido';
+  heading.dataset.state='waiting';section.append(heading);
+  const meta=document.createElement('small');meta.textContent='Esperando una verificación posterior a la corrección. Los resultados anteriores no confirman el nuevo archivo.';section.append(meta);
+  card.append(section);return;
+ }
  if(!item){
   heading.textContent='Synology · '+(!syncReady?'Sin datos del monitor':'Pendiente de verificación');
   heading.dataset.state='nas_unavailable';section.append(heading);
@@ -268,10 +291,16 @@ function renderTiming(card,item){
  const t=timingRows.get(item.history_id),pending=timingSending.has(item.history_id)||['pending','processing'].includes(t?.status);
  const stage=document.createElement('div');stage.className='history-result';
  const detailText=String(t?.detail||''),detailed=/^V[23] ·/.test(detailText),rebuilt=detailText.startsWith('V3 · Regenerado desde inglés'),rebuilding=detailText.startsWith('V3 · Regenerando desde inglés');
- const states={pending:['En cola','working'],processing:[rebuilding?'Regenerando desde respaldo inglés':'Comprobando integridad y tiempos','working'],aligned:detailed?['Sin anomalías claras de tiempo','success']:['Análisis general anterior · vuelve a verificar','neutral'],shift:['Desfase general detectado','review'],corrected:rebuilt?['Subtítulo reconstruido y verificado','success']:detailed?['Corrección verificada por voz','success']:['Corrección anterior · vuelve a verificar','neutral'],inconclusive:['Evidencia insuficiente','review'],review:['Requiere revisión','review']};
- const [label,tone]=states[t?.status]||['Sin verificar','neutral'];
- stage.dataset.tone=tone;stage.textContent='Integridad y sincronización · '+label;
- if(t?.detail&&t.detail!==label){const detail=document.createElement('small');detail.textContent=t.detail;stage.append(detail);}
+ const states={pending:['En cola','working'],processing:[rebuilding?'Regenerando desde respaldo inglés':'Comprobando integridad y tiempos','working'],aligned:detailed?['Sin anomalías claras de tiempo','success']:['Análisis general anterior · vuelve a verificar','neutral'],shift:['Desfase general detectado','review'],corrected:rebuilt?['SRT reconstruido desde inglés','success']:detailed?['Corrección verificada por voz','success']:['Corrección anterior · vuelve a verificar','neutral'],inconclusive:['Evidencia insuficiente','review'],review:['Requiere revisión','review']};
+ let [label,tone]=states[t?.status]||['Sin verificar','neutral'];
+ const repair=repairNasState(t,syncRows.get(item.history_id),item);
+ if(repair){
+  if(repair.status==='confirmed')label=rebuilt?'SRT reconstruido · copia confirmada en NAS':'Corrección confirmada en NAS';
+  else{label=rebuilt?'Subtítulo reconstruido · NAS pendiente':'Corrección realizada · NAS pendiente';tone=repair.status==='unavailable'?'review':'working'}
+ }
+ stage.dataset.tone=tone;stage.textContent=(rebuilt?'Integridad del SRT · ':'Integridad y sincronización · ')+label;
+ const visibleDetail=rebuilt?String(repair?.detail||t?.detail||'').replace('tiempos originales verificados','tiempos del inglés conservados; audio aún por comprobar'):(repair?.detail||t?.detail);
+ if(visibleDetail&&visibleDetail!==label){const detail=document.createElement('small');detail.textContent=visibleDetail;stage.append(detail);}
  if(t?.checked_at){const date=document.createElement('small');date.textContent=historyDate(t.checked_at);stage.append(date);}
  card.append(stage);
  if(!timingReady)return;
@@ -301,7 +330,7 @@ function renderHistory(){
   if(!item.quality)tag('Calidad no indicada');
   const size=Number(item.size_bytes);tag(size>0?(size>=1e9?(size/1e9).toFixed(2)+' GB':(size/1e6).toFixed(1)+' MB')+(item.size_kind==='video'?' · video':' · descarga'):'Tamaño no disponible');
   if(item.source==='receipt')tag('Registro recuperado');
-  card.append(tags);appendSynology(card,item.history_id);
+  card.append(tags);appendSynology(card,item.history_id,item);
   const result=document.createElement('div');result.className='history-result';
   let [label,tone]=historyLabels[item.subtitle_status]||['Resultado no identificado','neutral'];const timing=timingRows.get(item.history_id),timingDetail=String(timing?.detail||'');
   const rebuilding=timing?.status==='processing'&&timingDetail.startsWith('V3 · Regenerando desde inglés'),rebuilt=timing?.status==='corrected'&&timingDetail.startsWith('V3 · Regenerado desde inglés'),structuralReview=timing?.status==='review'&&timingDetail.startsWith('V3 ·');
@@ -627,5 +656,6 @@ setInterval(movieHubOnResume,300000);
 setInterval(()=>{if(updatePending)applyMovieHubUpdate()},15000);
 dash.querySelector('#refresh').onclick=async()=>{await refresh();await checkMovieHubUpdate(true)};dash.querySelector('#logout').onclick=async()=>{await db.auth.signOut()};db.auth.onAuthStateChange((event,s)=>setTimeout(()=>show(s),0));setInterval(refresh,15000);movieHubOnResume();
 </script></body></html>
+
 
 
