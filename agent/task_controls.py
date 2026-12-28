@@ -189,6 +189,12 @@ def process_controls(session,local,token,url,key,owner,device,password,worker,ro
         schedule(worker.state,password,token,url,key,owner,device,fingerprint)
     except Exception as exc:
         logging.warning('NAS monitor unavailable: %s',type(exc).__name__)
+    # Timing validation is independent of translations and BitComet commands.
+    try:
+        from moviehub_subsync import schedule as schedule_subsync
+        schedule_subsync(worker.state,password,token,url,key,owner,device)
+    except Exception as exc:
+        logging.warning('Subtitle timing monitor unavailable: %s',type(exc).__name__)
     endpoint=url+'/rest/v1/moviehub_actions'
     headers={'apikey':key,'Authorization':'Bearer '+token,'Prefer':'return=representation'}
     scope={'owner_id':'eq.'+owner,'device_id':'eq.'+device}

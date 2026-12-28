@@ -254,6 +254,37 @@ const historySize=20;
 const histGroups={spanish:['spanish','replaced'],without:['no_subtitles'],review:['no_supported_language','error','auth_error','review_language','multiple_videos','replacement_review','replacement_waiting'],working:['not_checked','translating','waiting','waiting_files','finalizing','queued_retry','ready']};
 const historyLabels={replaced:['✓ Listo en español · traducción aplicada','success'],spanish:['✓ Listo en español · subtítulo original','success'],ready:['Traducción generada','working'],no_subtitles:['Sin archivos SRT','neutral'],no_supported_language:['Sin SRT compatible','neutral'],error:['Error de traducción','review'],auth_error:['Error de autenticación','review'],review_language:['Idioma requiere revisión','review'],multiple_videos:['Varios videos · requiere revisión','review'],replacement_review:['Traducción generada · sustitución requiere revisión','review'],replacement_waiting:['Traducción generada · sustitución en espera','review'],translating:['Traduciendo al español','working'],waiting:['Esperando traductor','working'],waiting_files:['Esperando archivos','working'],finalizing:['Validando sustitución','working'],queued_retry:['Reintento en cola','working'],not_checked:['Subtítulos pendientes de comprobar','neutral']};
 function historyDate(value){if(!value)return 'No disponible';const d=new Date(value);return Number.isNaN(d.getTime())?'No disponible':d.toLocaleString('es-MX',{dateStyle:'medium',timeStyle:'short'})}
+let timingReady=false,timingRows=new Map(),timingSending=new Set();
+async function loadTiming(keys){
+ const active=session?.user?.id;if(!active||!keys.length)return;
+ const {data,error}=await db.from('moviehub_subsync').select('id,history_id,status,mode,detail,created_at,started_at,checked_at').in('history_id',keys).order('created_at',{ascending:false});
+ if(session?.user?.id!==active)return;timingReady=!error;
+ if(error)return;
+ for(const key of keys)timingRows.delete(key);
+ for(const item of data||[])if(!timingRows.has(item.history_id))timingRows.set(item.history_id,item);
+}
+function renderTiming(card,item){
+ if(!['spanish','replaced'].includes(item.subtitle_status))return;
+ const t=timingRows.get(item.history_id),pending=timingSending.has(item.history_id)||['pending','processing'].includes(t?.status);
+ const stage=document.createElement('div');stage.className='history-result';
+ const states={pending:['En cola','working'],processing:['Analizando audio y tiempos','working'],aligned:['Sin desfase significativo detectado','success'],shift:['Posible desfase detectado','review'],corrected:['Corrección aplicada','success'],inconclusive:['Coincidencia insuficiente','review'],review:['Requiere revisión','review']};
+ const [label,tone]=states[t?.status]||['Sin verificar','neutral'];
+ stage.dataset.tone=tone;stage.textContent='Sincronización de subtítulos · '+label;
+ if(t?.detail){const detail=document.createElement('small');detail.textContent=t.detail;stage.append(detail);}
+ if(t?.checked_at){const date=document.createElement('small');date.textContent=historyDate(t.checked_at);stage.append(date);}
+ card.append(stage);
+ if(!timingReady)return;
+ const box=document.createElement('div');box.className='task-actions';
+ const b=document.createElement('button');b.type='button';b.textContent=pending?'Comprobación en curso':'Verificar y corregir sincronización';b.disabled=pending||!deviceOnline;
+ b.onclick=async()=>{
+  if(!session||timingSending.has(item.history_id))return;
+  if(!confirm('¿Comprobar los tiempos contra el audio? Se aplicará una corrección solo si supera la segunda comprobación. El original se conservará.'))return;
+  const owner=session.user.id;timingSending.add(item.history_id);b.disabled=true;b.textContent='Enviando solicitud…';
+  try{const {error}=await db.from('moviehub_subsync').insert({history_id:item.history_id,mode:'repair'});if(error)throw error;await refreshHistory();}
+  catch(e){if(session?.user?.id===owner)alert('No se pudo enviar la comprobación: '+e.message);}
+  finally{timingSending.delete(item.history_id);if(session?.user?.id===owner)renderHistory();}
+ };box.append(b);card.append(box);
+}
 function renderHistory(){
  const list=dash.querySelector('#historyList');list.replaceChildren();
  dash.querySelector('#historyCount').textContent=historyTotal+' '+(historyTotal===1?'película':'películas');
@@ -273,7 +304,7 @@ function renderHistory(){
   const result=document.createElement('div');result.className='history-result';
   const [label,tone]=historyLabels[item.subtitle_status]||['Resultado no identificado','neutral'];result.dataset.tone=tone;result.textContent=label;
   if(Number(item.subtitle_total)>0){const count=document.createElement('small');count.textContent=Number(item.subtitle_done||0).toLocaleString('es-MX')+' / '+Number(item.subtitle_total).toLocaleString('es-MX')+' diálogos';result.append(count)}
-  card.append(result);
+  card.append(result);renderTiming(card,item);
   const dates=document.createElement('dl');dates.className='history-dates';
   const date=(label,value)=>{const area=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=historyDate(value);area.append(dt,dd);dates.append(area)};
   date('Agregada',item.added_at);date('Descarga completada',item.completed_at);date(item.source==='receipt'?'Fecha del comprobante':'Resultado registrado',item.processed_at);
@@ -291,9 +322,9 @@ async function refreshHistory(){
   if(!session||request!==historyRequest)return;
   if(error)throw error;
   historyRows=data||[];historyTotal=count||0;
-  await loadSynology(historyRows.map(h=>h.history_id)).catch(()=>{});if(!session||request!==historyRequest)return;
+  await Promise.all([loadSynology(historyRows.map(h=>h.history_id)).catch(()=>{}),loadTiming(historyRows.map(h=>h.history_id)).catch(()=>{timingReady=false;})]);if(!session||request!==historyRequest)return;
   if(historyPage>0&&historyPage*historySize>=historyTotal){historyPage=Math.max(0,Math.ceil(historyTotal/historySize)-1);return refreshHistory()}
-  notice.textContent=filter==='spanish'?(historyTotal?'Subtítulos en español confirmados al procesar. La sincronización con el NAS se verifica por separado.':'Aún no hay películas listas en español con estos criterios.'):(historyTotal?'Historial guardado independientemente de BitComet.':'No hay películas registradas con estos criterios.');
+  notice.textContent=filter==='spanish'?(historyTotal?'Subtítulos en español confirmados al procesar. La llegada al NAS y la sincronización del audio se verifican por separado.':'Aún no hay películas listas en español con estos criterios.'):(historyTotal?'Historial guardado independientemente de BitComet.':'No hay películas registradas con estos criterios.');
   renderHistory();
  }catch(e){if(request!==historyRequest)return;notice.textContent='Historial no disponible. Comprueba que se ejecutó la actualización SQL.';if(!historyRows.length)dash.querySelector('#historyList').replaceChildren();}
 }
@@ -386,7 +417,7 @@ if(controlsReady){
  const latest=actionRows[0],recent=latest&&actionDisplay(latest,rows.find(t=>String(t.task_id)===String(latest.task_id)&&t.control_fingerprint===latest.expected_fingerprint));dash.querySelector('#taskControlNotice').textContent=recent&&Date.now()-Date.parse(recent.created_at)<300000?actionNames[recent.action]+' · '+(recent.result||'En espera de HP'):rows.some(x=>x.control_fingerprint)?'Controles remotos activos':'Esperando la actualización del agente HP';
 }else{actionRows=[];localPending.clear();dash.querySelector('#taskControlNotice').textContent='Controles pendientes de habilitación en Supabase';}
 await loadSynology(rows.map(t=>t.control_fingerprint).filter(Boolean),true).catch(()=>{});render();refreshDell().catch(()=>{});checkNotices().catch(()=>{});if(!dash.querySelector('#historyview').hidden)refreshHistory();dash.querySelector('#error').textContent=''}catch(e){dash.querySelector('#error').textContent='No se pudo consultar Supabase: '+e.message}finally{busy=false}}
-function show(s){session=s;login.hidden=!!s;dash.hidden=!s;if(s)refresh();else{++inspectGeneration;++queueRefreshSeq;lastSubmission=null;clearInspection();urlImport.reset();urlImport.querySelector('#urlImportStatus').textContent='';receipt.hidden=true;receiptTitle.textContent='';receiptFiles.textContent='';remoteStatus.textContent='';remote.querySelector('#remoteJobs').replaceChildren();dash.querySelector('#moviepreview').replaceChildren();dash.querySelector('#importcontext').textContent='';dash.querySelector('#movieurl').value='';picker.value='';output.replaceChildren();info.textContent='';dash.querySelector('#translation').hidden=true;historyRequest++;historyRows=[];historyTotal=0;historyPage=0;dash.querySelector('#historySearch').value='';dash.querySelector('#historyFilter').value='all';dash.querySelector('#historyList').replaceChildren();dash.querySelector('#historyCount').textContent='—';dash.querySelector('#historyStatus').textContent='';liveTaskIds=null;rows=[];actionRows=[];syncRows.clear();syncOrphans=[];syncReady=false;localPending.clear();controlsReady=false;deviceOnline=false;render();dash.querySelector('#tasks').replaceChildren();dash.querySelector('#device').textContent='Sin sesión';dash.querySelector('#dellStatus').textContent='Sin datos recientes';dash.querySelector('#dellStatus').classList.remove('online');translationRates.clear();posterCache.clear();try{sessionStorage.removeItem('moviehub_tmdb_read')}catch{}drawNotices({events:[]});}}
+function show(s){session=s;login.hidden=!!s;dash.hidden=!s;if(s)refresh();else{++inspectGeneration;++queueRefreshSeq;lastSubmission=null;clearInspection();urlImport.reset();urlImport.querySelector('#urlImportStatus').textContent='';receipt.hidden=true;receiptTitle.textContent='';receiptFiles.textContent='';remoteStatus.textContent='';remote.querySelector('#remoteJobs').replaceChildren();dash.querySelector('#moviepreview').replaceChildren();dash.querySelector('#importcontext').textContent='';dash.querySelector('#movieurl').value='';picker.value='';output.replaceChildren();info.textContent='';dash.querySelector('#translation').hidden=true;historyRequest++;historyRows=[];historyTotal=0;historyPage=0;dash.querySelector('#historySearch').value='';dash.querySelector('#historyFilter').value='all';dash.querySelector('#historyList').replaceChildren();dash.querySelector('#historyCount').textContent='—';dash.querySelector('#historyStatus').textContent='';liveTaskIds=null;rows=[];actionRows=[];syncRows.clear();syncOrphans=[];syncReady=false;timingReady=false;timingRows.clear();timingSending.clear();localPending.clear();controlsReady=false;deviceOnline=false;render();dash.querySelector('#tasks').replaceChildren();dash.querySelector('#device').textContent='Sin sesión';dash.querySelector('#dellStatus').textContent='Sin datos recientes';dash.querySelector('#dellStatus').classList.remove('online');translationRates.clear();posterCache.clear();try{sessionStorage.removeItem('moviehub_tmdb_read')}catch{}drawNotices({events:[]});}}
 function normalizedTitle(s){return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()}
 function movieInfo(raw,qualityHint){
  const original=String(raw||'').trim().replace(/\.(mp4|mkv|avi|mov|webm|m4v|ts|mpg|mpeg)$/i,''), q=original.match(/\b(4320p|2160p|1080p|720p|480p|4k|8k)\b/i), before=q?original.slice(0,q.index):original;

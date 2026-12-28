@@ -221,7 +221,9 @@ def cycle(state,password,token,url,key,owner,device,fingerprint):
                         english_rel=relative(data['english'],ROOT)
                         items.append(dict(path=english_rel,size=len(raw),mtime=original.stat().st_mtime,
                             digest=data['english_digest'],video=False,english_archive=True))
-                    if not any(x['digest']==data.get('translated') for x in items):
+                    from moviehub_subsync import receipt_digest
+                    effective=receipt_digest(state,ident,data.get('translated'))
+                    if not any(x['digest'] in (data.get('translated'),effective) for x in items):
                         # Replacement must include the finished SRT.
                         continue
                     save_manifest(conn,ident,task,items,'spanish' if data.get('subtitle_status')=='spanish' else 'replaced')
