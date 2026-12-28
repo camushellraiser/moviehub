@@ -11,6 +11,7 @@ from pathlib import Path
 from bitcomet_details import ROOT, completed_details, completed_files, retire_only
 from subtitle_job import process, decode_srt, prepare_language_pair, finish_language_pair, atomic
 from subtitle_quality import QualityError
+from subtitle_integrity import inspect as inspect_integrity
 import requests
 
 # langdetect initializes a shared profile factory lazily. NAS checks and
@@ -399,6 +400,7 @@ class SubtitleWorker:
                 return
             source,language,count=selected
             english=None
+            rejected_spanish=None
             if language=='es':
                 # Preserve a verified English companion if selected/downloaded.
                 english_candidates=[]
@@ -411,8 +413,25 @@ class SubtitleWorker:
                     except (OSError,ValueError,UnicodeError):
                         continue
                 if english_candidates: english=min(english_candidates)[-1]
-                spanish=source
-            else:
+                es_blocks=decode_srt(source.read_bytes())
+                en_blocks=decode_srt(english.read_bytes()) if english else None
+                structural=inspect_integrity(es_blocks,en_blocks)
+                if structural.status=='corrupt':
+                    # A compatible full English source proves repeated collapsed groups.
+                    # Stage a full translation, retaining the bad Spanish until the journal
+                    # and verified replacement have survived task retirement.
+                    rejected_spanish=source
+                    source=english
+                    language='en'
+                    count=len(en_blocks)
+                    logging.warning('Corrupt native Spanish; regenerating from verified English: %s',structural.detail)
+                elif structural.status=='suspect':
+                    self.report(task,'replacement_review',0,count)
+                    logging.warning('Native Spanish timing integrity needs review: %s',structural.detail)
+                    return
+                else:
+                    spanish=source
+            if language=='en':
                 english=source
                 key=hashlib.sha256((str(source)+':'+hashlib.sha256(source.read_bytes()).hexdigest()).encode()).hexdigest()
                 spanish=self.state/'staged'/(key+'.srt')
@@ -423,7 +442,7 @@ class SubtitleWorker:
             self.ensure_not_cancelled(task)
             try:
                 journal=prepare_language_pair(video,english,spanish,details['folder'],ROOT,self.state,
-                    task,details['infohash'],identify,generated=(language=='en'),archive_english=True)
+                    task,details['infohash'],identify,generated=(language=='en'),archive_english=True,rejected_spanish=rejected_spanish)
             except QualityError:
                 raise
             except Exception:

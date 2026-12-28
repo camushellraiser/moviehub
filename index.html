@@ -252,7 +252,7 @@ function renderSynologyOrphans(list,q){
 let historyPage=0,historyTotal=0,historyRows=[],historyRequest=0,historyTimer;
 const historySize=20;
 const histGroups={spanish:['spanish','replaced'],without:['no_subtitles'],review:['no_supported_language','error','auth_error','review_language','multiple_videos','replacement_review','replacement_waiting'],working:['not_checked','translating','waiting','waiting_files','finalizing','queued_retry','ready']};
-const historyLabels={replaced:['✓ Listo en español · traducción aplicada','success'],spanish:['✓ Listo en español · subtítulo original','success'],ready:['Traducción generada','working'],no_subtitles:['Sin archivos SRT','neutral'],no_supported_language:['Sin SRT compatible','neutral'],error:['Error de traducción','review'],auth_error:['Error de autenticación','review'],review_language:['Idioma requiere revisión','review'],multiple_videos:['Varios videos · requiere revisión','review'],replacement_review:['Traducción generada · sustitución requiere revisión','review'],replacement_waiting:['Traducción generada · sustitución en espera','review'],translating:['Traduciendo al español','working'],waiting:['Esperando traductor','working'],waiting_files:['Esperando archivos','working'],finalizing:['Validando sustitución','working'],queued_retry:['Reintento en cola','working'],not_checked:['Subtítulos pendientes de comprobar','neutral']};
+const historyLabels={replaced:['✓ Listo en español · traducción aplicada','success'],spanish:['✓ Listo en español · subtítulo original','success'],ready:['Traducción generada','working'],no_subtitles:['Sin archivos SRT','neutral'],no_supported_language:['Sin SRT compatible','neutral'],error:['Error de traducción','review'],auth_error:['Error de autenticación','review'],review_language:['Idioma requiere revisión','review'],multiple_videos:['Varios videos · requiere revisión','review'],replacement_review:['Integridad o sustitución de subtítulos requiere revisión','review'],replacement_waiting:['Traducción generada · sustitución en espera','review'],translating:['Traduciendo al español','working'],waiting:['Esperando traductor','working'],waiting_files:['Esperando archivos','working'],finalizing:['Validando sustitución','working'],queued_retry:['Reintento en cola','working'],not_checked:['Subtítulos pendientes de comprobar','neutral']};
 function historyDate(value){if(!value)return 'No disponible';const d=new Date(value);return Number.isNaN(d.getTime())?'No disponible':d.toLocaleString('es-MX',{dateStyle:'medium',timeStyle:'short'})}
 let timingReady=false,timingRows=new Map(),timingSending=new Set();
 async function loadTiming(keys){
@@ -267,19 +267,19 @@ function renderTiming(card,item){
  if(!['spanish','replaced'].includes(item.subtitle_status))return;
  const t=timingRows.get(item.history_id),pending=timingSending.has(item.history_id)||['pending','processing'].includes(t?.status);
  const stage=document.createElement('div');stage.className='history-result';
- const detailed=String(t?.detail||'').startsWith('V2 ·');
- const states={pending:['En cola','working'],processing:['Analizando voz por bloques y tramos','working'],aligned:detailed?['Sin anomalías claras de tiempo','success']:['Análisis general anterior · vuelve a verificar','neutral'],shift:['Desfase general detectado','review'],corrected:detailed?['Corrección verificada por voz','success']:['Corrección anterior · vuelve a verificar','neutral'],inconclusive:['Evidencia insuficiente','review'],review:['Requiere revisión','review']};
+ const detailText=String(t?.detail||''),detailed=/^V[23] ·/.test(detailText),rebuilt=detailText.startsWith('V3 · Regenerado desde inglés'),rebuilding=detailText.startsWith('V3 · Regenerando desde inglés');
+ const states={pending:['En cola','working'],processing:[rebuilding?'Regenerando desde respaldo inglés':'Comprobando integridad y tiempos','working'],aligned:detailed?['Sin anomalías claras de tiempo','success']:['Análisis general anterior · vuelve a verificar','neutral'],shift:['Desfase general detectado','review'],corrected:rebuilt?['Subtítulo reconstruido y verificado','success']:detailed?['Corrección verificada por voz','success']:['Corrección anterior · vuelve a verificar','neutral'],inconclusive:['Evidencia insuficiente','review'],review:['Requiere revisión','review']};
  const [label,tone]=states[t?.status]||['Sin verificar','neutral'];
- stage.dataset.tone=tone;stage.textContent='Sincronización de subtítulos · '+label;
+ stage.dataset.tone=tone;stage.textContent='Integridad y sincronización · '+label;
  if(t?.detail&&t.detail!==label){const detail=document.createElement('small');detail.textContent=t.detail;stage.append(detail);}
  if(t?.checked_at){const date=document.createElement('small');date.textContent=historyDate(t.checked_at);stage.append(date);}
  card.append(stage);
  if(!timingReady)return;
  const box=document.createElement('div');box.className='task-actions';
- const b=document.createElement('button');b.type='button';b.textContent=pending?'Comprobación en curso':'Verificar y corregir sincronización';b.disabled=pending||!deviceOnline;
+ const b=document.createElement('button');b.type='button';b.textContent=pending?'Comprobación en curso':'Verificar y reparar subtítulos';b.disabled=pending||!deviceOnline;
  b.onclick=async()=>{
   if(!session||timingSending.has(item.history_id))return;
-  if(!confirm('¿Analizar los tiempos por diálogo y tramo contra el audio? Solo se corregirán los desfases fiables; se conservará el original.'))return;
+  if(!confirm('¿Comprobar integridad y sincronización? Si se confirma que el español está dañado, se regenerará desde el respaldo inglés verificado. Se conservará el original.'))return;
   const owner=session.user.id;timingSending.add(item.history_id);b.disabled=true;b.textContent='Enviando solicitud…';
   try{const {error}=await db.from('moviehub_subsync').insert({history_id:item.history_id,mode:'repair'});if(error)throw error;await refreshHistory();}
   catch(e){if(session?.user?.id===owner)alert('No se pudo enviar la comprobación: '+e.message);}
@@ -303,8 +303,11 @@ function renderHistory(){
   if(item.source==='receipt')tag('Registro recuperado');
   card.append(tags);appendSynology(card,item.history_id);
   const result=document.createElement('div');result.className='history-result';
-  const [label,tone]=historyLabels[item.subtitle_status]||['Resultado no identificado','neutral'];result.dataset.tone=tone;result.textContent=label;
-  if(Number(item.subtitle_total)>0){const count=document.createElement('small');count.textContent=Number(item.subtitle_done||0).toLocaleString('es-MX')+' / '+Number(item.subtitle_total).toLocaleString('es-MX')+' diálogos';result.append(count)}
+  let [label,tone]=historyLabels[item.subtitle_status]||['Resultado no identificado','neutral'];const timing=timingRows.get(item.history_id),timingDetail=String(timing?.detail||'');
+  const rebuilding=timing?.status==='processing'&&timingDetail.startsWith('V3 · Regenerando desde inglés'),rebuilt=timing?.status==='corrected'&&timingDetail.startsWith('V3 · Regenerado desde inglés'),structuralReview=timing?.status==='review'&&timingDetail.startsWith('V3 ·');
+  if(rebuilding){label='Regenerando subtítulo en español';tone='working'}else if(rebuilt){label='✓ Español regenerado desde inglés';tone='success'}else if(structuralReview){label='SRT en español · integridad requiere revisión';tone='review'}
+  result.dataset.tone=tone;result.textContent=label;
+  if(!rebuilding&&!rebuilt&&Number(item.subtitle_total)>0){const count=document.createElement('small');count.textContent=Number(item.subtitle_done||0).toLocaleString('es-MX')+' / '+Number(item.subtitle_total).toLocaleString('es-MX')+' bloques registrados';result.append(count)}
   card.append(result);renderTiming(card,item);
   const dates=document.createElement('dl');dates.className='history-dates';
   const date=(label,value)=>{const area=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=label;dd.textContent=historyDate(value);area.append(dt,dd);dates.append(area)};

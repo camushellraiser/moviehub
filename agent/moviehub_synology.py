@@ -323,7 +323,12 @@ def archive_cycle(conn,records,receipt_data,nas,local,password,inventory):
             if rid in receipt_data:
                 data,directory=receipt_data[rid]
                 video_rel=relative(data['video'],ROOT)
-                status=migrate(nas,ROOT,video_rel,int(data['video_size']),subtitle_language,can_modify,data,directory)
+                # A manifest repair may replace the exact Spanish sidecar while
+                # leaving the receipt and verified English original immutable.
+                from moviehub_subsync import receipt_digest
+                effective=dict(data)
+                effective['translated']=receipt_digest(directory.parent.parent,rid,data.get('translated'))
+                status=migrate(nas,ROOT,video_rel,int(data['video_size']),subtitle_language,can_modify,effective,directory)
             else:
                 row=conn.execute('select payload from media where id=?',(rid,)).fetchone()
                 if row:

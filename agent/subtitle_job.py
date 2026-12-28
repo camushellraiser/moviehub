@@ -1,6 +1,6 @@
 """Run only on explicitly approved, completed media folders.
 Keeps originals outside the media library; never touches video files."""
-import argparse, hashlib, json, os, tempfile, re
+import argparse, hashlib, json, os, tempfile, re, threading
 from pathlib import Path
 from subtitle_translate import parse, translate, BatchQualityError
 from subtitle_quality import reasons, validate_pairs, QualityError, implicit_prefixed_question
@@ -26,9 +26,23 @@ def decode_srt(data):
         except UnicodeDecodeError: text=data.decode('cp1252')
     return parse(text.replace('\r\n','\n').replace('\r','\n'))
 
-def process(video, source, state, retire=False, report=lambda status,done,total:None, *, allowed_root=None, output_path=None):
+# The live worker and the historical repair service share one translator.
+_TRANSLATE_LOCK=threading.Lock()
+def process(video, source, state, retire=False, report=lambda status,done,total:None, *, allowed_root=None, output_path=None, archive_digest=None):
+    with _TRANSLATE_LOCK:
+        return _process(video,source,state,retire,report,allowed_root=allowed_root,output_path=output_path,archive_digest=archive_digest)
+
+def _process(video, source, state, retire=False, report=lambda status,done,total:None, *, allowed_root=None, output_path=None, archive_digest=None):
     video,source=video.resolve(strict=True),source.resolve(strict=True)
-    if allowed_root is None:
+    if archive_digest is not None:
+        # Only a checksum-bound extraction from a verified private archive may
+        # cross the media/state boundary. Never publish in the video directory here.
+        if retire or allowed_root is None or output_path is None or not re.fullmatch(r'[a-f0-9]{64}',archive_digest):
+            raise ValueError('Invalid verified archive translation')
+        root=Path(allowed_root).resolve(strict=True)
+        private=Path(state).resolve(strict=True)/'verified-english'
+        safe=root.is_dir() and video.is_relative_to(root) and source.parent==private and source.name==archive_digest+'.eng.srt'
+    elif allowed_root is None:
         safe=video.parent==source.parent
     else:
         root=Path(allowed_root).resolve(strict=True)
@@ -43,6 +57,8 @@ def process(video, source, state, retire=False, report=lambda status,done,total:
             raise ValueError('Invalid staging target')
         target.parent.mkdir(parents=True,exist_ok=True)
     source_data=source.read_bytes()
+    if archive_digest is not None and hashlib.sha256(source_data).hexdigest()!=archive_digest:
+        raise ValueError('Verified archive source checksum mismatch')
     original=decode_srt(source_data)
     if target==source:
         report('ready',len(original),len(original))
@@ -341,7 +357,7 @@ def finish_replacement(journal,root,retire):
     os.replace(journal,journal.with_name('complete.json'))
     return data['total']
 
-def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,identify,generated=False,archive_english=False,retired_recovery=False):
+def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,identify,generated=False,archive_english=False,retired_recovery=False,rejected_spanish=None):
     """Stage verified copies and journal before retiring a completed task.
     The English and Spanish sidecars are retained separately at the video stem.
     No existing different subtitle is overwritten.
@@ -375,12 +391,29 @@ def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,
     directory.mkdir(parents=True,exist_ok=True)
     journal=directory/'pending.json'
     if journal.exists(): return journal
-    outputs=[]; inputs=[]
+    outputs=[]; inputs=[]; rejected=None
+    if rejected_spanish is not None:
+        from subtitle_integrity import inspect
+        bad=Path(rejected_spanish)
+        if bad.is_symlink(): raise ValueError('Unexpected rejected subtitle symlink')
+        bad=bad.resolve(strict=True)
+        if not generated or not english or not bad.is_relative_to(folder) or bad in (english,spanish) or bad.suffix.lower()!='.srt':
+            raise ValueError('Invalid rejected Spanish subtitle')
+        bad_raw=bad.read_bytes()
+        bad_blocks=decode_srt(bad_raw)
+        if identify(bad_blocks)!='es' or inspect(bad_blocks,decode_srt(en)).status!='corrupt':
+            raise ValueError('Rejected Spanish corruption not confirmed')
+        saved=directory/'rejected.spa.srt'
+        if saved.exists() and saved.read_bytes()!=bad_raw: raise ValueError('Rejected Spanish backup differs')
+        if not saved.exists(): atomic_bytes(saved,bad_raw)
+        if saved.read_bytes()!=bad_raw: raise ValueError('Rejected Spanish backup not verified')
+        rejected=dict(path=str(bad),digest=digest_bytes(bad_raw))
     pairs=[('translated.srt',sp,video.with_suffix('.spa.srt'),None if generated else spanish)]
     english_path=video.with_suffix('.eng.srt.backup' if archive_english else '.eng.srt')
     if english: pairs.append(('original.srt',en,english_path,english))
     for label,data,dest,source in pairs:
-        if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.read_bytes()!=data)):
+        allowed_bad=(rejected and dest==Path(rejected['path']) and dest.is_file() and digest_bytes(dest.read_bytes())==rejected['digest'])
+        if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.read_bytes()!=data) and not allowed_bad):
             raise ValueError('Existing different subtitle retained for review')
         backup=directory/label
         if backup.exists() and backup.read_bytes()!=data: raise ValueError('Backup differs')
@@ -394,7 +427,7 @@ def prepare_language_pair(video,english,spanish,folder,root,state,task,infohash,
                  video=str(video),video_size=video.stat().st_size,source=str(video.with_suffix('.spa.srt')),
                  target=str(video.with_suffix('.spa.srt')),original=digest_bytes(en or sp),translated=digest_bytes(sp),
                  archive_english=bool(archive_english),english=str(english_path) if english else None,english_digest=digest_bytes(en) if english else None,
-                 subtitle_status='replaced' if generated else 'spanish',total=len(sb),inputs=inputs,outputs=outputs)
+                 subtitle_status='replaced' if generated else 'spanish',total=len(sb),inputs=inputs,outputs=outputs,**({'rejected_spanish':rejected} if rejected else {}))
     atomic(journal,json.dumps(payload,ensure_ascii=False))
     return journal
 
@@ -425,17 +458,34 @@ def finish_language_pair(journal,root,retire):
     expected={video.with_suffix('.spa.srt'):'translated.srt'}
     english_path=video.with_suffix('.eng.srt.backup' if data.get('archive_english') else '.eng.srt')
     if data.get('english'): expected[english_path]='original.srt'
+    bad=None; bad_raw=None
+    if data.get('rejected_spanish'):
+        rejected=data['rejected_spanish'];bad=Path(rejected['path'])
+        if data.get('subtitle_status')!='replaced' or bad.is_symlink() or not bad.resolve().is_relative_to(folder) or bad.suffix.lower()!='.srt':
+            raise ValueError('Unexpected rejected subtitle')
+        bad_raw=(journal.parent/'rejected.spa.srt').read_bytes()
+        if digest_bytes(bad_raw)!=rejected['digest']: raise ValueError('Rejected Spanish backup checksum mismatch')
+        if not data.get('english') or bad==english_path: raise ValueError('Rejected subtitle identity invalid')
     copies={}
     for item in data['outputs']:
         p=Path(item['path'])
         if item['backup']!=expected.get(p) or p.is_symlink(): raise ValueError('Unexpected destination')
         b=(journal.parent/item['backup']).read_bytes()
         if digest_bytes(b)!=item['digest']: raise ValueError('Backup checksum mismatch')
-        if p.exists() and (not p.is_file() or p.read_bytes()!=b): raise ValueError('Destination changed')
+        if p.exists() and (not p.is_file() or p.read_bytes()!=b) and not (p==bad and p.is_file() and p.read_bytes()==bad_raw): raise ValueError('Destination changed')
         copies[p]=b
     if set(copies)!=set(expected): raise ValueError('Incomplete language pair')
     if data['subtitle_status']=='replaced':
         validate_pairs(decode_srt(copies[english_path]),decode_srt(copies[video.with_suffix('.spa.srt')]))
+    if bad is not None:
+        from subtitle_integrity import inspect
+        if inspect(decode_srt(bad_raw),decode_srt(copies[english_path])).status!='corrupt':
+            raise ValueError('Rejected Spanish no longer confirmed corrupt')
+        target=video.with_suffix('.spa.srt')
+        if bad.exists() and (not bad.is_file() or bad.read_bytes() not in (bad_raw,copies[target] if bad==target else bad_raw)):
+            raise ValueError('Rejected Spanish changed')
+        if not bad.exists() and (not target.is_file() or target.read_bytes()!=copies[target]):
+            raise ValueError('Rejected Spanish disappeared before replacement')
     inputs=[]; missing=False
     for item in data['inputs']:
         p=Path(item['path']);dest=Path(item['output'])
@@ -452,7 +502,18 @@ def finish_language_pair(journal,root,retire):
     for p,dest,digest in inputs:
         if p.exists() and digest_bytes(p.read_bytes())!=digest: raise ValueError('Source changed during retirement')
         if not p.exists() and (not dest.is_file() or dest.read_bytes()!=copies[dest]): raise ValueError('Source missing during retirement')
-    for dest,b in copies.items(): publish_verified(dest,b)
+    if bad is not None and bad.exists() and (not bad.is_file() or bad.read_bytes() not in (bad_raw,copies[video.with_suffix('.spa.srt')] if bad==video.with_suffix('.spa.srt') else bad_raw)):
+        raise ValueError('Rejected Spanish changed during retirement')
+    # Publish the verified pair; only overwrite the exact known corrupt canonical SRT.
+    # All other different files retain the previous fail-closed behavior.
+    for dest,b in copies.items():
+        if dest==bad and dest.is_file() and dest.read_bytes()==bad_raw:
+            atomic_bytes(dest,b)
+        else: publish_verified(dest,b)
+    if bad is not None and bad not in copies and bad.exists():
+        if bad.read_bytes()!=bad_raw or video.with_suffix('.spa.srt').read_bytes()!=copies[video.with_suffix('.spa.srt')]:
+            raise ValueError('Cannot safely retire rejected Spanish')
+        bad.unlink()
     # Delete only redundant source names, after the new copy and retained
     # backup have been checked. Never delete an unrelated or unselected SRT.
     for p,dest,digest in inputs:

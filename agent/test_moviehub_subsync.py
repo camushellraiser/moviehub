@@ -12,7 +12,7 @@ class TimingIntegration(unittest.TestCase):
     def test_correction_preserves_provenance_and_updates_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);state=root/'subtitles';state.mkdir()
-            rid='b'*64; raw=b'original';corrected=b'corrected'
+            rid='b'*64; raw=b'1\n00:00:01,000 --> 00:00:02,000\nHola amigo.\n';corrected=b'1\n00:00:02,000 --> 00:00:03,000\nHola amigo.\n'
             target=root/'film.spa.srt';target.write_bytes(raw)
             item={'path':'film.spa.srt','digest':digest(raw),'size':len(raw),'mtime':1,'video':False}
             pair=dict(video=root/'film.mp4',target=target,raw=raw,manifest=[item],item=item,original=digest(raw),task='321',video_h=root/'film.mp4',sub_n=target)
@@ -32,10 +32,10 @@ class TimingIntegration(unittest.TestCase):
                 self.assertEqual(verified,0)
     def test_read_only_check_does_not_write(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);video=root/'film.mp4';srt=root/'film.srt';srt.write_bytes(b'original')
-            pair={'video':video,'raw':b'original','target':srt}
+            root=Path(tmp);video=root/'film.mp4';srt=root/'film.srt';raw=b'1\n00:00:01,000 --> 00:00:02,000\nHola amigo.\n';srt.write_bytes(raw)
+            pair={'video':video,'raw':raw,'target':srt}
             with patch('moviehub_subsync.exact_pair',return_value=pair),patch('moviehub_subsync.analyze',return_value=(Assessment('shift','4s'),None)) as analysis:
                 status,_=process(root/'state','a'*64,'auto',None,'',root,root)
-            self.assertEqual(status,'shift');self.assertEqual(srt.read_bytes(),b'original')
+            self.assertEqual(status,'shift');self.assertEqual(srt.read_bytes(),raw)
             self.assertFalse(analysis.call_args.kwargs['repair'])
 if __name__=='__main__':unittest.main()
