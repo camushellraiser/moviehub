@@ -440,6 +440,8 @@ class Tests(unittest.TestCase):
             ("So why not", "Entonces, ¿por qué no?"),
             ("I mean, what happened", "Digo, ¿qué pasó?"),
             ("So, are you ready", "Entonces, ¿estás listo?"),
+            ("David, who are you", "David, ¿quién eres?"),
+            ("Mary Jane, where are we", "Mary Jane, ¿dónde estamos?"),
         ]
         for source,target in valid:
             with self.subTest(source=source):
@@ -451,6 +453,9 @@ class Tests(unittest.TestCase):
             'So what happened was','So what’s done is',
             'Well, I am ready','Hey, Anna!', 'So this is secret',
             '[so what happened]','Well what happened.',
+            'David, who you are','Mary, I am here','Mary, what happened was',
+            'Mary, do it','Mary, Anna','Mary, where we are',
+            'Mary, who are you.',
         ]
         for source in invalid:
             with self.subTest(source=source):
@@ -465,7 +470,7 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d); video=root/'film.mp4';video.write_bytes(b'video')
             source=root/'English.srt';state=root/'state';state.mkdir()
-            phrase="So what's this secret";candidate="Entonces, ¿cuál es este secreto?"
+            phrase="David, who are you";candidate="David, ¿quién eres?"
             lines=[(str(i+1),f'00:{i//60:02d}:{i%60:02d},000 --> 00:{i//60:02d}:{i%60:02d},900',
                     phrase if i==1619 else 'Hello!') for i in range(2207)]
             source.write_text('\n\n'.join('\n'.join(x) for x in lines)+'\n',encoding='utf-8')
