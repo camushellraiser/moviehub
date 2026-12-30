@@ -1,0 +1,24 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
+const source=html.slice(html.indexOf('function updateReceipt(job)'),html.indexOf('remoteView.onclick='));
+assert(source.startsWith('function updateReceipt(job)'));
+let receiptArgs;
+const ctx={lastSubmission:{id:'1',summary:'film',payload:'x'},remoteView:{},nasRetry:{},sending:false,showReceipt:(...args)=>{receiptArgs=args;}};
+vm.createContext(ctx);
+vm.runInContext(source,ctx);
+const check=(result,title,tone)=>{
+ ctx.updateReceipt({id:'1',status:'review',result});
+ assert.equal(receiptArgs[0],title);
+ assert.equal(receiptArgs[3],tone);
+};
+check('NAS_COLLISION: Ya existe la carpeta de destino local: movie','Ruta de HP ocupada','review');
+check('LOCAL_COLLISION: Ya hay archivos en HP','Ruta de HP ocupada','review');
+check('NAS_DUPLICATE: Ya existe una tarea con este nombre de video.','Tarea existente en BitComet','review');
+check('NAS_COLLISION: Ya existe la carpeta de destino en el NAS: movie','Ruta ocupada en el NAS','review');
+check('NAS_DUPLICATE: Ya existe el mismo nombre de video en el NAS: movie.mp4','✓ Ya existe en el NAS','success');
+check('DIRECT_ERROR: BitComet respondió INVALID_REQUEST','BitComet no aceptó la solicitud','review');
+check('DIRECT_UNCONFIRMED: No se confirmó la tarea','Envío HTTPS no confirmado','review');
+console.log('7 receipt regressions passed');

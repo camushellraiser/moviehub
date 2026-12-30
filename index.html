@@ -13,7 +13,7 @@
 #remoteSend{width:100%;background:#a99aff;color:#111522;font-weight:700;min-height:46px}
 #remoteSend:disabled{opacity:.5}
 .import-receipt{border:1px solid #466759;background:#172a2a;border-radius:12px;padding:12px;margin:14px 0;overflow-wrap:anywhere}
-.import-receipt strong{color:#83dfb9}.import-receipt p{font-size:13px;margin:8px 0}
+.import-receipt strong{color:#83dfb9}.import-receipt[data-tone=review]{border-color:#876846;background:#2a231e}.import-receipt[data-tone=review] strong{color:#f1c27c}.import-receipt[data-tone=working]{border-color:#43495e;background:#202537}.import-receipt[data-tone=working] strong{color:#b8c4e2}.import-receipt p{font-size:13px;margin:8px 0}
 </style><style>
 .device-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}.device-pair>div{background:#141927;border:1px solid #343c50;border-radius:12px;padding:12px}.device-pair p{font-size:13px;margin:5px 0 0;overflow-wrap:anywhere}.device-pair p.online{color:#65d9a5}.movie-notices{margin:10px 0 14px;padding:12px;border:1px solid #343c50;border-radius:12px;background:#141927}.movie-notices summary{cursor:pointer;font-size:14px;font-weight:600;color:#e4deff}.movie-notices button{font-size:12px;padding:9px;margin-top:8px}.movie-notices p{font-size:13px}.movie-notices input{font-size:14px}.movie-heading{display:flex;gap:14px;align-items:flex-start;margin:0 0 12px;min-width:0}.movie-heading-body{min-width:0;flex:1}.movie-heading h3{font-size:clamp(17px,4.5vw,22px);line-height:1.25;overflow-wrap:anywhere;margin:2px 0 10px}.movie-poster{width:76px;aspect-ratio:2/3;flex:none;background:linear-gradient(145deg,#30314b,#15192a);border:1px solid #42435e;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:27px;color:#8175b1;overflow:hidden}.movie-poster a,.movie-poster img{width:100%;height:100%;display:block}.movie-poster img{object-fit:cover}.movie-tags{display:flex;flex-wrap:wrap;gap:5px}.movie-tags span{padding:4px 7px;font-size:11px;font-weight:600;line-height:1.2;background:#252a40;color:#cfc7ff;border:1px solid #41445d;border-radius:6px}.movie-file-detail{font-size:12px;color:#aab2c7;margin:8px 0}.movie-file-detail summary{cursor:pointer}.movie-file-detail p{font-size:12px;overflow-wrap:anywhere}.history-card .movie-heading h3{margin:2px 0 8px}@media(max-width:380px){.movie-heading{gap:10px}.movie-poster{width:62px}.device-pair>div{padding:9px}}@media(min-width:700px){.movie-poster{width:92px}}
 </style><style>.import-preview{border:1px solid #41445d;border-radius:14px;background:#141927;padding:14px;margin:12px 0}.import-preview .movie-heading{margin:0}</style><style>.spanish-library{display:flex;flex-direction:column;align-items:flex-start;gap:4px;width:100%;margin:12px 0 8px;text-align:left;background:#1b332f;border-color:#386353;color:#8de2bb;padding:12px 14px;font-weight:600}.spanish-library small{color:#bfd9cc;font-size:12px;font-weight:400}</style><style>#hubtabs button{min-height:48px;padding:10px 3px;line-height:1.2}#historyFilter[hidden]+*{min-width:0}.history-tools:has(#historyFilter[hidden]){grid-template-columns:1fr}</style></head><body><main><header><img src="icon.svg" alt=""><div><h1>MovieHub</h1><small>Personal download manager</small></div></header><section><small>HP Desktop · Conexión pendiente</small><h2>Tu centro de descargas</h2><p>Gestiona archivos autorizados desde tu iPhone. Tu carpeta de destino seguirá siendo Películas.</p></section><nav aria-label="Secciones"><button aria-selected="true" data-tab="explorar">Explorar</button><button aria-selected="false" data-tab="descargas">Descargas</button><button aria-selected="false" data-tab="historial">Historial</button></nav><section id="panel" aria-live="polite"><h2>Explorar</h2><p>Catálogo pendiente de conectar. No hay descargas activas desde MovieHub.</p></section><footer>Developed by A.L.</footer></main><script>const views={explorar:['Explorar','Catálogo pendiente de conectar.'],descargas:['Descargas','El agente de Windows todavía no está conectado.'],historial:['Historial','No hay historial disponible hasta conectar el agente.']};document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.setAttribute('aria-selected',String(x===b)));const v=views[b.dataset.tab];document.querySelector('#panel h2').textContent=v[0];document.querySelector('#panel p').textContent=v[1]});</script><script type="module">
@@ -97,7 +97,7 @@ picker.onchange=async()=>{if(sending)return;const generation=++inspectGeneration
 let session=null, busy=false, rows=[], filter='downloads';
 let linkLoadController=null;
 const urlImport=document.createElement('form');
-urlImport.innerHTML='<div class="import-link-heading"><h3>Importar desde enlace</h3><button type="button" id="importReset">Limpiar</button></div><label>URL directa del torrent<input type="url" required placeholder="https://…" id="torrentUrl"></label><button type="submit">Cargar archivos del enlace</button><p role="status" id="urlImportStatus"></p>';
+urlImport.innerHTML='<div class="import-link-heading"><h3>Importar desde enlace</h3><button type="button" id="importReset">Limpiar</button></div><label>URL directa del torrent o video<input type="url" required placeholder="https://…" id="torrentUrl"></label><button type="submit">Cargar archivos del enlace</button><p role="status" id="urlImportStatus"></p>';
 picker.before(urlImport);
 const resetButton=urlImport.querySelector('#importReset');
 function resetImportDraft(){
@@ -114,17 +114,31 @@ info.after(remote);
 const remoteStatus=remote.querySelector('#remoteStatus'), remoteSend=remote.querySelector('#remoteSend'), receipt=remote.querySelector('#remoteReceipt'), receiptTitle=remote.querySelector('#remoteReceiptTitle'), receiptFiles=remote.querySelector('#remoteReceiptFiles'), remoteView=remote.querySelector('#remoteView');
 const nasRetry=remote.querySelector('#nasRetry');
 remoteSend.disabled=true;
-function showReceipt(title,status,files=''){receipt.hidden=false;receiptTitle.textContent=title;remoteStatus.textContent=status;receiptFiles.textContent=files;remoteView.hidden=true;nasRetry.hidden=true;}
+function showReceipt(title,status,files='',tone='working'){receipt.hidden=false;receipt.dataset.tone=tone;receiptTitle.textContent=title;remoteStatus.textContent=status;receiptFiles.textContent=files;remoteView.hidden=true;nasRetry.hidden=true;}
 function updateReceipt(job){
  if(!lastSubmission||String(job.id)!==String(lastSubmission.id))return;
  const summary=lastSubmission.summary, state=job.status;
- const nas=String(job.result||'').match(/^NAS_(DUPLICATE|COLLISION|VERSION|UNAVAILABLE|UNKNOWN):\s*(.*)$/s);
+ const result=String(job.result||'');
+ // Older agents mislabeled HP folder/task collisions as NAS results.
+ const local=result.match(/^LOCAL_(COLLISION|DUPLICATE):\s*(.*)$/s);
+ const oldLocal=result.match(/^NAS_(COLLISION|DUPLICATE):\s*(Ya existe (?:la carpeta de destino local|una tarea con este nombre).*?)$/s);
+ const direct=result.match(/^DIRECT_(ERROR|UNCONFIRMED):\s*(.*)$/s);
+ if(state==='review'&&(local||oldLocal)){
+  const match=local||oldLocal;
+  showReceipt(match[1]==='DUPLICATE'?'Tarea existente en BitComet':'Ruta de HP ocupada',match[2]+' · No se agregó una nueva tarea a BitComet. No confirma que la película exista en el NAS.',summary,'review');
+  remoteView.hidden=false;return;
+ }
+ if(state==='review'&&direct){
+  showReceipt(direct[1]==='ERROR'?'BitComet no aceptó la solicitud':'Envío HTTPS no confirmado',direct[2],summary,'review');
+  remoteView.hidden=false;return;
+ }
+ const nas=result.match(/^NAS_(DUPLICATE|COLLISION|VERSION|UNAVAILABLE|UNKNOWN):\s*(.*)$/s);
  if(state==='review'&&nas){
   const version=nas[1]==='VERSION'?nas[2].match(/^([0-9a-f]{64}) \| (.*)$/s):null;
   lastSubmission.nasApproval=version?.[1]||null;
   lastSubmission.nasMessage=version?.[2]||nas[2];
   const retryable=!!version||nas[1]==='UNAVAILABLE';
-  showReceipt(nas[1]==='DUPLICATE'||nas[1]==='COLLISION'?'✓ Ya existe en el NAS':version?'Otra versión en el NAS':nas[1]==='UNAVAILABLE'?'NAS sin verificar':'Revisar título y año',lastSubmission.nasMessage+' · No se agregó ninguna tarea a BitComet.',summary);
+  showReceipt(nas[1]==='DUPLICATE'?'✓ Ya existe en el NAS':nas[1]==='COLLISION'?'Ruta ocupada en el NAS':version?'Otra versión en el NAS':nas[1]==='UNAVAILABLE'?'NAS sin verificar':'Revisar título y año',lastSubmission.nasMessage+' · No se agregó ninguna tarea a BitComet.',summary,nas[1]==='DUPLICATE'?'success':'review');
   nasRetry.hidden=!retryable||!lastSubmission.payload||sending;
   nasRetry.textContent=version?'Confirmar descarga de otra versión':'Reintentar comprobación';
   return;
@@ -138,9 +152,9 @@ function updateReceipt(job){
   const downloading=task&&!stopped&&!complete&&(status==='downloading'||Number(task.download_speed)>0);
   const started=/Inicio automático confirmado/i.test(job.result||'');
   const alreadyComplete=/Archivos ya completos/i.test(job.result||'');
-  showReceipt(complete||alreadyComplete?'✓ Descarga completada':downloading?'↓ Descargando en HP':stopped?'⚠ Agregada, pero detenida':started?'✓ Inicio automático confirmado':'✓ Agregada a BitComet', (job.result||'')+' · '+(complete||alreadyComplete?'Los archivos están completos.':downloading?'La descarga está en curso.':stopped?'La tarea no ha iniciado. Revisa el agente de HP o pulsa Reanudar en Descargas.':started?'BitComet inició la tarea. Consulta el progreso en Descargas.':'El agente no confirmó el inicio automático. Revisa el estado en Descargas.'),summary);
+  showReceipt(complete||alreadyComplete?'✓ Descarga completada':downloading?'↓ Descargando en HP':stopped?'⚠ Agregada, pero detenida':started?'✓ Inicio automático confirmado':'✓ Agregada a BitComet', (job.result||'')+' · '+(complete||alreadyComplete?'Los archivos están completos.':downloading?'La descarga está en curso.':stopped?'La tarea no ha iniciado. Revisa el agente de HP o pulsa Reanudar en Descargas.':started?'BitComet inició la tarea. Consulta el progreso en Descargas.':'El agente no confirmó el inicio automático. Revisa el estado en Descargas.'),summary,stopped?'review':'success');
   remoteView.hidden=false;
- }else if(state==='review'||state==='error'||state==='failed'){showReceipt('Requiere revisión',job.result||'Consulta las solicitudes antes de volver a enviar.',summary);remoteView.hidden=!/BitComet ID:\s*\d+/i.test(job.result||'');}
+ }else if(state==='review'||state==='error'||state==='failed'){showReceipt('Envío no confirmado',job.result||'Consulta las solicitudes antes de volver a enviar.',summary,'review');remoteView.hidden=false;}
  else showReceipt(state==='processing'?'Procesando en HP':'Solicitud recibida',state==='processing'?'Comprobando NAS antes de agregar la tarea.':'Esperando que el agente confirme la recepción.',summary);
 }
 remoteView.onclick=()=>{dash.querySelector('[data-view="downloads"]').click();dash.querySelector('#search').value='';refresh();};

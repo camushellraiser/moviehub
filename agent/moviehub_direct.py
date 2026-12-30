@@ -8,7 +8,7 @@ import socket
 import time
 from pathlib import PureWindowsPath
 from urllib.parse import unquote, urlsplit
-from bitcomet_details import BASE, ROOT, task_inventory, is_http
+from bitcomet_details import BASE, ROOT, task_inventory, is_http, task_folder
 
 PREFIX=b'MOVIEHUB-DIRECT-V1\n'
 VIDEO={'.mp4','.mkv','.avi'}
@@ -44,8 +44,23 @@ def public_host(p):
     if not addresses or any(not ipaddress.ip_address(a[4][0]).is_global for a in addresses):
         raise ValueError('La URL debe resolver a una dirección pública')
 
+class DirectReviewResponse:
+    """Use the queue's existing review protocol without falsely claiming NAS duplication."""
+    def __init__(self,kind,message):
+        self.kind=kind; self.message=message
+    def raise_for_status(self):
+        return None
+    def json(self):
+        return dict(error_code='ok',moviehub_start_status='review',
+                    moviehub_start_result=self.kind+': '+self.message)
+
+def direct_error(code):
+    # Only publish a short protocol code, never the URL, token, or raw server body.
+    code=str(code)
+    return code if re.fullmatch(r'[A-Za-z0-9_.-]{1,64}',code) else 'DESCONOCIDO'
+
 def add_direct(local,password,url,name,nas_approval,review_response,verified_response,*args,**kwargs):
-    from moviehub_nas_guard import check
+    from moviehub_nas_guard import check, safe_empty_directory
     from moviehub_autostart import canonical
     p,expected=parse_url(url)
     if expected!=name: raise ValueError('Nombre de video no coincide')
@@ -53,23 +68,65 @@ def add_direct(local,password,url,name,nas_approval,review_response,verified_res
     stem=PureWindowsPath(name).stem
     root=ROOT.resolve(strict=True)
     folder=root/stem
-    if not folder.resolve().is_relative_to(root) or folder.exists():
-        return review_response('collision','Ya existe la carpeta de destino local: '+stem)
+    if not folder.resolve().is_relative_to(root) or folder.is_symlink() or getattr(folder,'is_junction',lambda:False)():
+        return DirectReviewResponse('LOCAL_COLLISION','La ruta de destino en HP no es verificable.')
+    reuse=folder.exists()
+    if reuse and not safe_empty_directory(folder,root):
+        return DirectReviewResponse('LOCAL_COLLISION','Ya hay archivos o una ruta ocupada en HP: '+stem)
     kind,message=check([name],stem,nas_approval,direct=True)
     if kind!='clear': return review_response(kind,message)
-    before=task_inventory(local,password)
+    try: before=task_inventory(local,password)
+    except Exception:
+        return DirectReviewResponse('DIRECT_UNCONFIRMED','No se pudo consultar BitComet antes del envío HTTPS.')
     if any(canonical(row.get('name',''))==canonical(name) for row in before.values()):
-        return review_response('duplicate','Ya existe una tarea con este nombre de video.')
+        return DirectReviewResponse('LOCAL_DUPLICATE','Ya existe una tarea con este nombre en BitComet.')
+    if reuse:
+        # An earlier rejected add can leave an empty folder (also synced to
+        # NAS). Reuse it only if no existing task references its location.
+        try:
+            for other_id in before:
+                other=task_folder(local,password,other_id)
+                if other.is_relative_to(folder) or folder.is_relative_to(other):
+                    return DirectReviewResponse('LOCAL_COLLISION','Otra tarea de BitComet usa la carpeta de HP.')
+        except Exception:
+            return DirectReviewResponse('DIRECT_UNCONFIRMED','No se pudo verificar si otra tarea usa la carpeta de HP.')
+        try:
+            latest=task_inventory(local,password)
+            identity=lambda items:{k:(v.get('type'),v.get('infohash'),v.get('created_time'),v.get('name')) for k,v in items.items()}
+            if identity(latest)!=identity(before):
+                return DirectReviewResponse('DIRECT_UNCONFIRMED','Cambió la lista de BitComet antes del envío HTTPS.')
+        except Exception:
+            return DirectReviewResponse('DIRECT_UNCONFIRMED','No se pudo volver a verificar BitComet.')
     if not args or not isinstance(args[0],str) or not re.fullmatch(re.escape(BASE)+r'/api(?:_v2)?/task/bt/add',args[0]):
         raise ValueError('No se reconoce el endpoint de BitComet instalado')
     endpoint=args[0].replace('/task/bt/add','/task/http/add')
     # Request native HTTP transfer; no fetch on the phone or on Supabase.
     body={'url':url,'save_folder':str(folder),'start_later':False}
-    folder.mkdir(exist_ok=False)
-    response=local.post(endpoint,*args[1:],**dict(kwargs,json=body))
-    response.raise_for_status()
-    data=response.json()
-    if str(data.get('error_code','')).lower()!='ok': return verified_response(response,data)
+    # Do not merge with files that appeared during the NAS scan.
+    if reuse:
+        if not safe_empty_directory(folder,root):
+            return DirectReviewResponse('LOCAL_COLLISION','La carpeta de HP dejó de estar vacía.')
+    else:
+        try: folder.mkdir(exist_ok=False)
+        except OSError: return DirectReviewResponse('LOCAL_COLLISION','No se pudo reservar la carpeta de HP.')
+    # A failed/ambiguous POST is never repeated automatically: BitComet may
+    # already have created a task. A harmless empty directory can be reused.
+    try:
+        response=local.post(endpoint,*args[1:],**dict(kwargs,json=body))
+    except Exception:
+        return DirectReviewResponse('DIRECT_UNCONFIRMED','BitComet no respondió al envío HTTPS; no se confirmó ninguna tarea.')
+    try:
+        response.raise_for_status()
+    except Exception:
+        status=direct_error(getattr(response,'status_code','DESCONOCIDO'))
+        return DirectReviewResponse('DIRECT_UNCONFIRMED','BitComet devolvió HTTP '+status+' al crear la tarea HTTPS; no se confirmó el envío.')
+    try: data=response.json()
+    except Exception:
+        return DirectReviewResponse('DIRECT_UNCONFIRMED','BitComet no devolvió una respuesta JSON válida para HTTPS.')
+    if not isinstance(data,dict):
+        return DirectReviewResponse('DIRECT_UNCONFIRMED','Respuesta HTTPS de BitComet no reconocida.')
+    if str(data.get('error_code','')).lower()!='ok':
+        return DirectReviewResponse('DIRECT_ERROR','BitComet respondió '+direct_error(data.get('error_code','DESCONOCIDO'))+' al crear la tarea HTTPS; no se confirmó el envío.')
     task=str(data.get('task_id',''))
     status='review'; message='Inicio no verificado; consulta BitComet'
     if task.isdigit() and task not in before:

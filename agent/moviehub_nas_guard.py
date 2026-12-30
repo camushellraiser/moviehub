@@ -47,7 +47,17 @@ def load_nas():
         raise ValueError('Ruta del NAS no configurada')
     return Path(root)
 
-def projection(root, selected, root_name):
+def safe_empty_directory(path, parent):
+    """An empty ordinary directory is not a movie or a conflicting release."""
+    try:
+        return (path.is_dir() and not path.is_symlink() and
+                not getattr(path, 'is_junction', lambda: False)() and
+                path.resolve(strict=True).parent == parent.resolve(strict=True) and
+                not any(path.iterdir()))
+    except (OSError, ValueError):
+        return False
+
+def projection(root, selected, root_name, allow_empty_direct=False):
     # BitComet can use a containing torrent folder. Check both actual layouts.
     parts=[checked_parts(n) for n in selected]
     prefix=checked_parts(root_name) if root_name else ()
@@ -67,7 +77,8 @@ def projection(root, selected, root_name):
         except FileNotFoundError:
             pass
         else:
-            return ('collision','Ya existe la carpeta de destino en el NAS: '+prefix[0])
+            if not (allow_empty_direct and safe_empty_directory(root.joinpath(*prefix),root)):
+                return ('collision','Ya existe la carpeta de destino en el NAS: '+prefix[0])
     for rel in paths:
         p=root.joinpath(*rel)
         try:
@@ -78,7 +89,7 @@ def projection(root, selected, root_name):
         return ('collision', 'Coincide una ruta de archivo en el NAS: '+rel[-1])
     return None
 
-def scan(root, selected, root_name, approval=None):
+def scan(root, selected, root_name, approval=None, allow_empty_direct=False):
     if not root.is_dir():
         raise OSError('NAS no disponible')
     wanted=[n for n in selected if PureWindowsPath(n).suffix.lower() in VIDEO]
@@ -91,7 +102,7 @@ def scan(root, selected, root_name, approval=None):
         identities={identity(root_name)}
     if None in identities:
         return ('unknown', 'No se reconoce título y año en el video; revisa el nombre antes de importar.')
-    collision=projection(root,selected,root_name)
+    collision=projection(root,selected,root_name,allow_empty_direct)
     if collision:
         return collision
     # Synology Peliculas has release folders immediately beneath the share.
@@ -136,7 +147,7 @@ def scan(root, selected, root_name, approval=None):
                                  ensure_ascii=False).encode('utf-8')).hexdigest()
     if approval==fingerprint:
         # Check exact destinations again after the scan.
-        return projection(root,selected,root_name) or ('clear','')
+        return projection(root,selected,root_name,allow_empty_direct) or ('clear','')
     return ('version',fingerprint+' | '+names)
 
 def scan_direct(root, selected, root_name, approval=None):
@@ -144,8 +155,8 @@ def scan_direct(root, selected, root_name, approval=None):
     # still require a free exact destination and no duplicate video basename.
     if not root.is_dir(): raise OSError('NAS no disponible')
     if all(identity(n) for n in selected):
-        return scan(root,selected,root_name,approval)
-    collision=projection(root,selected,root_name)
+        return scan(root,selected,root_name,approval,allow_empty_direct=True)
+    collision=projection(root,selected,root_name,allow_empty_direct=True)
     if collision: return collision
     wanted={normalized(PureWindowsPath(n).name) for n in selected}
     for base,dirs,files in os.walk(root,followlinks=False,onerror=lambda e: (_ for _ in ()).throw(e)):
