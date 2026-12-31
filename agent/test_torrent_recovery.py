@@ -88,6 +88,43 @@ class Recovery(unittest.TestCase):
     def test_partial_file_must_fit_manifest(self):
         self.make(VIDEO+'.bc!',b'x'*1001)
         self.assertEqual(self.scan()[0],'collision')
+    def test_rounded_temporaries_match_observed_cancelled_download(self):
+        sizes={VIDEO:2099325370,SPANISH:148922,ENGLISH:150000}
+        # Test the observed video size without creating a multi-GB file.
+        self.assertTrue(guard.fits_temporary_size(2099325440,sizes[VIDEO]))
+        self.make(VIDEO+'.bc!',b'partial video')
+        self.make(FOLDER+'.piece_part.bc!',b'z'*2050136)
+        spanish=self.make(SPANISH,b's'*148922)
+        stale=self.make(SPANISH+'.bc!',b'x'*148992)
+        self.assertEqual(guard.scan(self.root,SELECTED,FOLDER,torrent_sizes=sizes)[0],'clear')
+        self.assertEqual(spanish.read_bytes(),b's'*148922)
+        self.assertEqual(stale.stat().st_size,148992)
+        self.assertFalse((self.folder/ENGLISH).exists())
+        # A final-sized video still blocks recovery even with both temporaries.
+        self.make(VIDEO,b'x'*1000)
+        kind,message=guard.scan(self.root,SELECTED,FOLDER,torrent_sizes={**sizes,VIDEO:1000})
+        self.assertEqual(kind,'collision')
+        self.assertIn('archivo no temporal existente',message)
+    def test_temporary_rounding_is_bounded_and_exact(self):
+        for n in (148922,1001,4097):
+            for sector in (512,4096):
+                padded=((n+sector-1)//sector)*sector
+                self.assertTrue(guard.fits_temporary_size(padded,n))
+                self.assertFalse(guard.fits_temporary_size(padded+1,n))
+        self.assertFalse(guard.fits_temporary_size(4096,0))
+        self.assertFalse(guard.fits_temporary_size(10000000,148922))
+    def test_blocking_file_is_identified_without_modification(self):
+        p=self.make(SPANISH+'.bc!',b'x'*9000)
+        kind,message=self.scan()
+        self.assertEqual(kind,'collision')
+        self.assertIn('Latin American.spa.srt.bc!',message)
+        self.assertIn('9000 bytes; esperado 8',message)
+        self.assertEqual(p.stat().st_size,9000)
+    def test_final_subtitle_cannot_use_temporary_padding(self):
+        p=self.make(SPANISH,b'x'*512)
+        self.make(VIDEO+'.bc!',b'part')
+        self.assertEqual(self.scan()[0],'collision')
+        self.assertEqual(p.stat().st_size,512)
     def test_other_edition_and_duplicates_still_checked(self):
         self.make(VIDEO+'.bc!',b'part')
         other=self.root/'Example Film (2025) [720p]'

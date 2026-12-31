@@ -66,7 +66,17 @@ def ordinary(st):
     return not (stat.S_ISLNK(st.st_mode) or
                 getattr(st, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
 
-def reusable_torrent_folder(folder, parent, selected, torrent_sizes):
+def fits_temporary_size(actual, expected):
+    """BitComet may keep a sector-rounded logical length in unfinished files.
+
+    Accept ordinary partial lengths and exact 512/4096-byte round-ups only.
+    Never apply this allowance to final media or real sidecar files.
+    """
+    return 0 <= actual <= expected or (
+        expected > 0 and actual in {((expected + sector - 1)//sector)*sector
+                                   for sector in (512, 4096)})
+
+def reusable_torrent_folder(folder, parent, selected, torrent_sizes, blocked=None):
     """Inspect an exact torrent destination without changing any files.
 
     Accept empty trees, known unfinished BitComet files, a short exact-name
@@ -74,10 +84,14 @@ def reusable_torrent_folder(folder, parent, selected, torrent_sizes):
     a final-sized video or unrelated/renamed files. BitComet, not this check,
     verifies piece integrity when it opens the original destination.
     """
+    def reject(reason):
+        if blocked is not None:
+            blocked.append(reason)
+        return None
     st=folder.lstat()
     if (not stat.S_ISDIR(st.st_mode) or not ordinary(st) or
             folder.resolve(strict=True).parent != parent.resolve(strict=True)):
-        return None
+        return reject("carpeta de destino no ordinaria")
     sizes={}
     for name,length in (torrent_sizes or {}).items():
         key=path_key(checked_parts(name))
@@ -97,19 +111,19 @@ def reusable_torrent_folder(folder, parent, selected, torrent_sizes):
             for entry in listing:
                 entries+=1
                 if entries>2048 or len(rel)>32:
-                    return None
+                    return reject("límite de inspección de la carpeta")
                 key=path_key(rel+(entry.name,))
                 if key in seen:
-                    return None
+                    return reject("rutas ambiguas: "+entry.name)
                 seen.add(key)
                 st=entry.stat(follow_symlinks=False)
                 if not ordinary(st):
-                    return None
+                    return reject("enlace o punto de unión: "+entry.name)
                 if stat.S_ISDIR(st.st_mode):
                     todo.append((Path(entry.path),rel+(entry.name,)))
                     continue
                 if not stat.S_ISREG(st.st_mode):
-                    return None
+                    return reject("archivo no ordinario: "+entry.name)
                 # Exact temporary names only (including BitComet's boundary
                 # pieces file). No wildcard allowance for unrelated files.
                 if (sizes and len(key)==1 and
@@ -118,19 +132,21 @@ def reusable_torrent_folder(folder, parent, selected, torrent_sizes):
                     continue
                 if key[-1].endswith('.bc!'):
                     original=key[:-1]+(key[-1][:-4],)
-                    if original in sizes and st.st_size<=sizes[original]:
+                    if original not in sizes:
+                        return reject("temporal no incluido en el torrent: "+"/".join(rel+(entry.name,)))
+                    if fits_temporary_size(st.st_size,sizes[original]):
                         continue
-                    return None
+                    return reject(f"temporal con tamaño incompatible: {entry.name} ({st.st_size} bytes; esperado {sizes[original]})")
                 length=sizes.get(key)
                 if length is None:
-                    return None
+                    return reject("archivo no incluido en el torrent: "+"/".join(rel+(entry.name,)))
                 suffix=PureWindowsPath(entry.name).suffix.lower()
                 if suffix in VIDEO and key in chosen and st.st_size<length:
                     permitted.add(key)
                 elif suffix=='.srt' and length>0 and st.st_size==length:
                     permitted.add(key)
                 else:
-                    return None
+                    return reject(f"archivo no temporal existente: {entry.name} ({st.st_size} bytes; esperado {length})")
     return permitted
 
 def projection(root, selected, root_name, allow_empty_direct=False,
@@ -154,12 +170,15 @@ def projection(root, selected, root_name, allow_empty_direct=False,
         except FileNotFoundError:
             pass
         else:
+            blocked=[]
             if allow_empty_direct:
                 recovered=set() if safe_empty_directory(folder,root) else None
             else:
-                recovered=reusable_torrent_folder(folder,root,selected,torrent_sizes)
+                recovered=reusable_torrent_folder(folder,root,selected,torrent_sizes,blocked)
             if recovered is None:
-                return ('collision','Ya existe la carpeta de destino en el NAS con archivos completos o no verificables: '+prefix[0])
+                message='Ya existe la carpeta de destino en el NAS con archivos completos o no verificables: '+prefix[0]
+                if blocked: message+=' · '+blocked[0]
+                return ('collision',message)
             existing={path_key(prefix)+x for x in recovered}
     for rel in paths:
         p=root.joinpath(*rel)
