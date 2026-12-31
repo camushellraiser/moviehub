@@ -300,6 +300,9 @@ async function loadTiming(keys){
  for(const key of keys)timingRows.delete(key);
  for(const item of data||[])if(!timingRows.has(item.history_id))timingRows.set(item.history_id,item);
 }
+function nativeSegmentationOnly(item,t){
+ return item.subtitle_status==='spanish'&&['review','inconclusive'].includes(t?.status)&&/^V3 · \d+ ES\/\d+ EN; \d+ coincidencias de tiempos; \d+ fusiones; 0 fusiones con pérdida probable; referencias no comparables con certeza(?: · |$)/.test(String(t?.detail||''));
+}
 function renderTiming(card,item){
  if(!['spanish','replaced'].includes(item.subtitle_status))return;
  const t=timingRows.get(item.history_id),pending=timingSending.has(item.history_id)||['pending','processing'].includes(t?.status);
@@ -307,13 +310,15 @@ function renderTiming(card,item){
  const detailText=String(t?.detail||''),detailed=/^V[23] ·/.test(detailText),rebuilt=detailText.startsWith('V3 · Regenerado desde inglés'),rebuilding=detailText.startsWith('V3 · Regenerando desde inglés');
  const states={pending:['En cola','working'],processing:[rebuilding?'Regenerando desde respaldo inglés':'Comprobando integridad y tiempos','working'],aligned:detailed?['Sin anomalías claras de tiempo','success']:['Análisis general anterior · vuelve a verificar','neutral'],shift:['Desfase general detectado','review'],corrected:rebuilt?['SRT reconstruido desde inglés','success']:detailed?['Corrección verificada por voz','success']:['Corrección anterior · vuelve a verificar','neutral'],inconclusive:['Evidencia insuficiente','review'],review:['Requiere revisión','review']};
  let [label,tone]=states[t?.status]||['Sin verificar','neutral'];
+ const nativeDifferent=nativeSegmentationOnly(item,t);
+ if(nativeDifferent){label='Referencias con segmentación diferente';tone='neutral'}
  const repair=repairNasState(t,syncRows.get(item.history_id),item);
  if(repair){
   if(repair.status==='confirmed')label=rebuilt?'SRT reconstruido · copia confirmada en NAS':'Corrección confirmada en NAS';
   else{label=rebuilt?'Subtítulo reconstruido · NAS pendiente':'Corrección realizada · NAS pendiente';tone=repair.status==='unavailable'?'review':'working'}
  }
  stage.dataset.tone=tone;stage.textContent=(rebuilt?'Integridad del SRT · ':'Integridad y sincronización · ')+label;
- const visibleDetail=rebuilt?String(repair?.detail||t?.detail||'').replace('tiempos originales verificados','tiempos del inglés conservados; audio aún por comprobar'):(repair?.detail||t?.detail);
+ const visibleDetail=nativeDifferent?detailText.replace(/ · (?:No se modificó el SRT|Español original conservado; sincronización con el audio no comprobada)\.?$/,'')+' · Español original conservado; sincronización con el audio no comprobada':rebuilt?String(repair?.detail||t?.detail||'').replace('tiempos originales verificados','tiempos del inglés conservados; audio aún por comprobar'):(repair?.detail||t?.detail);
  if(visibleDetail&&visibleDetail!==label){const detail=document.createElement('small');detail.textContent=visibleDetail;stage.append(detail);}
  if(t?.checked_at){const date=document.createElement('small');date.textContent=historyDate(t.checked_at);stage.append(date);}
  card.append(stage);
@@ -347,7 +352,7 @@ function renderHistory(){
   card.append(tags);appendSynology(card,item.history_id,item);
   const result=document.createElement('div');result.className='history-result';
   let [label,tone]=historyLabels[item.subtitle_status]||['Resultado no identificado','neutral'];const timing=timingRows.get(item.history_id),timingDetail=String(timing?.detail||'');
-  const rebuilding=timing?.status==='processing'&&timingDetail.startsWith('V3 · Regenerando desde inglés'),rebuilt=timing?.status==='corrected'&&timingDetail.startsWith('V3 · Regenerado desde inglés'),structuralReview=timing?.status==='review'&&timingDetail.startsWith('V3 ·');
+  const rebuilding=timing?.status==='processing'&&timingDetail.startsWith('V3 · Regenerando desde inglés'),rebuilt=timing?.status==='corrected'&&timingDetail.startsWith('V3 · Regenerado desde inglés'),structuralReview=timing?.status==='review'&&timingDetail.startsWith('V3 ·')&&!nativeSegmentationOnly(item,timing);
   if(rebuilding){label='Regenerando subtítulo en español';tone='working'}else if(rebuilt){label='✓ Español regenerado desde inglés';tone='success'}else if(structuralReview){label='SRT en español · integridad requiere revisión';tone='review'}
   result.dataset.tone=tone;result.textContent=label;
   if(!rebuilding&&!rebuilt&&Number(item.subtitle_total)>0){const count=document.createElement('small');count.textContent=Number(item.subtitle_done||0).toLocaleString('es-MX')+' / '+Number(item.subtitle_total).toLocaleString('es-MX')+' bloques registrados';result.append(count)}

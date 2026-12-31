@@ -14,7 +14,7 @@ INACTIVE_PRIORITIES={'banned','skip','skipped','do not download',"don't download
 def canonical(name):
     return unicodedata.normalize('NFC',name.replace('\\','/')).casefold()
 
-def manifest(payload, with_root=False):
+def manifest(payload, with_root=False, with_sizes=False):
     raw=base64.b64decode(payload,validate=True)
     if not raw or len(raw)>8*1024*1024: raise ValueError('Metadatos fuera del límite')
     pos=0; info_span=None
@@ -47,13 +47,19 @@ def manifest(payload, with_root=False):
     def decode(x):return x.decode('utf-8')
     if isinstance(info.get(b'files'),list):
         names=['/'.join(map(decode,f.get(b'path.utf-8',f.get(b'path')))) for f in info[b'files']]
+        lengths=[f.get(b'length') for f in info[b'files']]
     elif isinstance(info.get(b'length'),int):
         names=[decode(info.get(b'name.utf-8',info.get(b'name')))]
+        lengths=[info[b'length']]
     else:raise ValueError('No se puede verificar el formato de archivos')
     if not names or len(set(map(canonical,names)))!=len(names):raise ValueError('Archivos ambiguos')
     infohash=hashlib.sha1(raw[slice(*info_span)]).hexdigest()
     if with_root:
         root=decode(info.get(b'name.utf-8',info.get(b'name'))) if isinstance(info.get(b'files'),list) else ''
+        if with_sizes:
+            if any(type(n) is not int or not 0<=n<2**63 for n in lengths):
+                raise ValueError('Tamaños de torrent no verificables')
+            return names,infohash,root,dict(zip(names,lengths))
         return names,infohash,root
     return names,infohash
 
@@ -100,12 +106,12 @@ def add_verified(local,password,*args,nas_approval=None,**kwargs):
         if body.get('file_selection')!='1':
             raise ValueError('Selección directa inválida')
         return add_direct(local,password,*direct,nas_approval,NasReviewResponse,VerifiedResponse,*args,**kwargs)
-    names,infohash,root_name=manifest(body['torrent_file'],with_root=True)
+    names,infohash,root_name,sizes=manifest(body['torrent_file'],with_root=True,with_sizes=True)
     mask=body['file_selection']
     if not isinstance(mask,str) or len(mask)!=len(names) or set(mask)-{'0','1'} or '1' not in mask:
         raise ValueError('Selección de archivos inválida')
     from moviehub_nas_guard import check
-    kind,message=check([name for name,bit in zip(names,mask) if bit=='1'],root_name,nas_approval)
+    kind,message=check([name for name,bit in zip(names,mask) if bit=='1'],root_name,nas_approval,torrent_sizes=sizes)
     if kind!='clear':
         return NasReviewResponse(kind,message)
     wanted=Counter((canonical(name),bit=='1') for name,bit in zip(names,mask))

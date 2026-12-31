@@ -72,7 +72,7 @@ class GuardTests(unittest.TestCase):
             spec=importlib.util.spec_from_file_location('autostart_test',Path(__file__).with_name('moviehub_autostart.py'))
             module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         local=Mock()
-        with patch.object(module,'manifest',return_value=([self.name],'hash',self.folder)):
+        with patch.object(module,'manifest',return_value=([self.name],'hash',self.folder,{self.name:100})):
             with patch.object(g,'check',return_value=('duplicate','Already present')):
                 result=module.add_verified(local,'password','/mock',json={'start_later':True,'torrent_file':'x','file_selection':'1'}).json()
         self.assertEqual(module.queue_result(result),('review','NAS_DUPLICATE: Already present'))

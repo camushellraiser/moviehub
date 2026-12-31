@@ -1,0 +1,14 @@
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const html=fs.readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');
+const source=html.slice(html.indexOf('function nativeSegmentationOnly('),html.indexOf('function renderTiming('));
+const classify=new Function(source+';return nativeSegmentationOnly')();
+const native={subtitle_status:'spanish'},generated={subtitle_status:'replaced'};
+const detail='V3 · 2015 ES/2328 EN; 505 coincidencias de tiempos; 60 fusiones; 0 fusiones con pérdida probable; referencias no comparables con certeza · No se modificó el SRT';
+for(const status of ['review','inconclusive'])assert.equal(classify(native,{status,detail}),true);
+assert.equal(classify(generated,{status:'review',detail}),false);
+assert.equal(classify(native,{status:'review',detail:detail.replace('0 fusiones con pérdida','20 fusiones con pérdida')}),false);
+assert.equal(classify(native,{status:'review',detail:detail.replace('referencias no comparables con certeza','12 duraciones atípicas')}),false);
+assert.equal(classify(native,{status:'pending',detail}),false);
+assert.equal(classify(native,null),false);
+assert.ok(html.includes("&&!nativeSegmentationOnly(item,timing);"));
+console.log('Native subtitle segmentation UI: 8 checks passed');

@@ -40,7 +40,9 @@ def exact_pair(state,rid,root,nas):
     rid=safe_id(rid);base=Path(state).parent
     with closing(sqlite3.connect(base/'history'/'history.sqlite3',timeout=5)) as db:
         h=db.execute('select payload,receipt,task_id,infohash from records where id=?',(rid,)).fetchone()
-    if not h or json.loads(h[0]).get('subtitle_status') not in FINAL: raise ValueError('Película sin SRT en español confirmado')
+    if not h: raise ValueError('Historial no identificado')
+    subtitle_status=json.loads(h[0]).get('subtitle_status')
+    if subtitle_status not in FINAL: raise ValueError('Película sin SRT en español confirmado')
     with closing(sqlite3.connect(base/'synology.sqlite3',timeout=5)) as db:
         row=db.execute('select payload from media where id=? and task_id=?',(rid,h[2])).fetchone()
     if not row: raise ValueError('Synology todavía no tiene un registro exacto')
@@ -78,7 +80,7 @@ def exact_pair(state,rid,root,nas):
     else:
         if sub_h.exists(): raise ValueError('Copia de HP incompleta; se conserva intacta')
         video,target=video_n,sub_n
-    return dict(video=video,target=target,raw=raw,manifest=manifest,item=s,original=expected,task=str(h[2]),video_h=video_h,video_n=video_n,sub_n=sub_n,video_rel=v['path'],english_digest=english_digest)
+    return dict(video=video,target=target,raw=raw,manifest=manifest,item=s,original=expected,task=str(h[2]),video_h=video_h,video_n=video_n,sub_n=sub_n,video_rel=v['path'],english_digest=english_digest,subtitle_status=subtitle_status)
 
 def repair_safe(local,password,pair):
     from bitcomet_details import task_inventory,task_folder
@@ -167,6 +169,12 @@ def process(state,rid,mode,local,password,root,nas,report=lambda status,done,tot
         repair_safe(local,password,pair)
         corrected,rebuilt=regenerate(state,rid,pair,english,root,nas,report)
         status=Assessment('corrected',f'V3 · Regenerado desde inglés: {rebuilt} bloques y tiempos originales verificados')
+    elif (pair.get('subtitle_status')=='spanish' and
+          structural.status=='different' and structural.severe==0):
+        # Native localization can use a different cue segmentation or omit SDH.
+        # This proves neither corruption nor audio alignment. Preserve the SRT,
+        # even for an explicit repair, and report the comparison as inconclusive.
+        return 'inconclusive',structural.detail+' · Español original conservado; sincronización con el audio no comprobada'
     elif structural.status in ('suspect','different'):
         return 'review',structural.detail+' · No se modificó el SRT'
     else:

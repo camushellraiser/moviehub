@@ -88,10 +88,10 @@ class DirectRecoveryTests(unittest.TestCase):
             self.assertEqual(guard.scan_direct(nas,[NAME],'movie')[0],'collision')
             self.assertEqual(media.read_bytes(),b'original')
 
-    def test_torrent_guard_still_blocks_empty_release_directory(self):
+    def test_both_guards_allow_empty_release_directory(self):
         with tempfile.TemporaryDirectory() as d:
             nas=Path(d);title='Movie (2026)';(nas/title).mkdir()
-            self.assertEqual(guard.scan(nas,[title+'.mp4'],title)[0],'collision')
+            self.assertEqual(guard.scan(nas,[title+'.mp4'],title)[0],'clear')
             self.assertEqual(guard.scan_direct(nas,[title+'.mp4'],title)[0],'clear')
 
 if __name__=='__main__':unittest.main()

@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import threading
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
@@ -57,7 +58,83 @@ def safe_empty_directory(path, parent):
     except (OSError, ValueError):
         return False
 
-def projection(root, selected, root_name, allow_empty_direct=False):
+def path_key(parts):
+    return tuple(unicodedata.normalize('NFC', part).casefold() for part in parts)
+
+def ordinary(st):
+    # Windows junctions/reparse points must not be traversed either.
+    return not (stat.S_ISLNK(st.st_mode) or
+                getattr(st, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400))
+
+def reusable_torrent_folder(folder, parent, selected, torrent_sizes):
+    """Inspect an exact torrent destination without changing any files.
+
+    Accept empty trees, known unfinished BitComet files, a short exact-name
+    video, and original exact-name/size SRTs from the manifest. Never accept
+    a final-sized video or unrelated/renamed files. BitComet, not this check,
+    verifies piece integrity when it opens the original destination.
+    """
+    st=folder.lstat()
+    if (not stat.S_ISDIR(st.st_mode) or not ordinary(st) or
+            folder.resolve(strict=True).parent != parent.resolve(strict=True)):
+        return None
+    sizes={}
+    for name,length in (torrent_sizes or {}).items():
+        key=path_key(checked_parts(name))
+        if key in sizes or type(length) is not int or not 0 <= length < 2**63:
+            raise ValueError('Tamaños o rutas del torrent no verificables')
+        sizes[key]=length
+    chosen={path_key(checked_parts(n)) for n in selected}
+    if torrent_sizes is not None and not chosen.issubset(sizes):
+        raise ValueError('La selección no coincide con los metadatos')
+    permitted=set()
+    seen=set()
+    todo=[(folder,())]
+    entries=0
+    while todo:
+        base,rel=todo.pop()
+        with os.scandir(base) as listing:
+            for entry in listing:
+                entries+=1
+                if entries>2048 or len(rel)>32:
+                    return None
+                key=path_key(rel+(entry.name,))
+                if key in seen:
+                    return None
+                seen.add(key)
+                st=entry.stat(follow_symlinks=False)
+                if not ordinary(st):
+                    return None
+                if stat.S_ISDIR(st.st_mode):
+                    todo.append((Path(entry.path),rel+(entry.name,)))
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    return None
+                # Exact temporary names only (including BitComet's boundary
+                # pieces file). No wildcard allowance for unrelated files.
+                if (sizes and len(key)==1 and
+                        key[0]==path_key((folder.name+'.piece_part.bc!',))[0] and
+                        st.st_size <= sum(sizes.values())):
+                    continue
+                if key[-1].endswith('.bc!'):
+                    original=key[:-1]+(key[-1][:-4],)
+                    if original in sizes and st.st_size<=sizes[original]:
+                        continue
+                    return None
+                length=sizes.get(key)
+                if length is None:
+                    return None
+                suffix=PureWindowsPath(entry.name).suffix.lower()
+                if suffix in VIDEO and key in chosen and st.st_size<length:
+                    permitted.add(key)
+                elif suffix=='.srt' and length>0 and st.st_size==length:
+                    permitted.add(key)
+                else:
+                    return None
+    return permitted
+
+def projection(root, selected, root_name, allow_empty_direct=False,
+               torrent_sizes=None, reusable=None):
     # BitComet can use a containing torrent folder. Check both actual layouts.
     parts=[checked_parts(n) for n in selected]
     prefix=checked_parts(root_name) if root_name else ()
@@ -68,28 +145,38 @@ def projection(root, selected, root_name, allow_empty_direct=False):
         if PureWindowsPath(rel[-1]).suffix.lower() in VIDEO:
             stem=PureWindowsPath(rel[-1]).stem
             paths.update(rel[:-1]+(stem+ext,) for ext in ('.srt','.spa.srt','.eng.srt'))
+    existing=set()
     if prefix:
         paths.update(prefix+x for x in tuple(paths))
-        # Never merge into an existing release directory: subtitle generation
-        # and Drive can otherwise encounter files outside the selection.
+        folder=root.joinpath(*prefix)
         try:
-            root.joinpath(*prefix).stat()
+            folder.lstat()
         except FileNotFoundError:
             pass
         else:
-            if not (allow_empty_direct and safe_empty_directory(root.joinpath(*prefix),root)):
-                return ('collision','Ya existe la carpeta de destino en el NAS: '+prefix[0])
+            if allow_empty_direct:
+                recovered=set() if safe_empty_directory(folder,root) else None
+            else:
+                recovered=reusable_torrent_folder(folder,root,selected,torrent_sizes)
+            if recovered is None:
+                return ('collision','Ya existe la carpeta de destino en el NAS con archivos completos o no verificables: '+prefix[0])
+            existing={path_key(prefix)+x for x in recovered}
     for rel in paths:
         p=root.joinpath(*rel)
         try:
-            p.stat()
+            p.lstat()
         except FileNotFoundError:
             continue
-        # Includes subtitle collisions; never authorize replacement.
+        if path_key(rel) in existing:
+            continue
+        # Includes subtitle collisions; no replacement outside the exact
+        # validated recovery folder is authorized.
         return ('collision', 'Coincide una ruta de archivo en el NAS: '+rel[-1])
+    if reusable is not None:
+        reusable.update(existing)
     return None
 
-def scan(root, selected, root_name, approval=None, allow_empty_direct=False):
+def scan(root, selected, root_name, approval=None, allow_empty_direct=False, torrent_sizes=None):
     if not root.is_dir():
         raise OSError('NAS no disponible')
     wanted=[n for n in selected if PureWindowsPath(n).suffix.lower() in VIDEO]
@@ -102,7 +189,8 @@ def scan(root, selected, root_name, approval=None, allow_empty_direct=False):
         identities={identity(root_name)}
     if None in identities:
         return ('unknown', 'No se reconoce título y año en el video; revisa el nombre antes de importar.')
-    collision=projection(root,selected,root_name,allow_empty_direct)
+    reusable=set()
+    collision=projection(root,selected,root_name,allow_empty_direct,torrent_sizes,reusable)
     if collision:
         return collision
     # Synology Peliculas has release folders immediately beneath the share.
@@ -111,6 +199,8 @@ def scan(root, selected, root_name, approval=None, allow_empty_direct=False):
     matches=[]
     wanted_basenames={normalized(PureWindowsPath(n).stem) for n in wanted}
     def add(path, name, parent):
+        if path_key(path.relative_to(root).parts) in reusable:
+            return
         if not (identity(name) in identities or identity(parent) in identities):
             return
         if normalized(PureWindowsPath(name).stem) in wanted_basenames:
@@ -135,9 +225,8 @@ def scan(root, selected, root_name, approval=None, allow_empty_direct=False):
             elif e.is_dir(follow_symlinks=False) and (identity(e.name) in identities or identity(e.name) is None):
                 inspect_folder(Path(e.path))
     if not matches:
-        # An empty release folder with an exact destination name could still
-        # contain non-video files, already covered by the exact-path check.
-        return ('clear','')
+        # Recheck the exact target after the broader duplicate scan.
+        return projection(root,selected,root_name,allow_empty_direct,torrent_sizes) or ('clear','')
     names='; '.join(sorted({name for _,name,_ in matches})[:4])
     if any(kind=='duplicate' for kind,_,_ in matches):
         return ('duplicate','Ya existe el mismo nombre de video en el NAS: '+names)
@@ -147,7 +236,7 @@ def scan(root, selected, root_name, approval=None, allow_empty_direct=False):
                                  ensure_ascii=False).encode('utf-8')).hexdigest()
     if approval==fingerprint:
         # Check exact destinations again after the scan.
-        return projection(root,selected,root_name,allow_empty_direct) or ('clear','')
+        return projection(root,selected,root_name,allow_empty_direct,torrent_sizes) or ('clear','')
     return ('version',fingerprint+' | '+names)
 
 def scan_direct(root, selected, root_name, approval=None):
@@ -166,12 +255,13 @@ def scan_direct(root, selected, root_name, approval=None):
                 return ('duplicate','Ya existe el mismo nombre de video en el NAS: '+name)
     return ('clear','')
 
-def check(selected, root_name, approval=None, timeout=15, direct=False):
+def check(selected, root_name, approval=None, timeout=15, direct=False, torrent_sizes=None):
     global _future
     with LOCK:
         if _future is not None and not _future.done():
             return ('unavailable','La consulta anterior al NAS sigue pendiente; vuelve a intentar.')
-        _future=POOL.submit(lambda:(scan_direct if direct else scan)(load_nas(),selected,root_name,approval))
+        _future=POOL.submit(lambda:scan_direct(load_nas(),selected,root_name,approval) if direct else
+                            scan(load_nas(),selected,root_name,approval,torrent_sizes=torrent_sizes))
         future=_future
     try:
         return future.result(timeout=timeout)
