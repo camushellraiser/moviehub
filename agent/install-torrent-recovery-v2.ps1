@@ -17,7 +17,7 @@ $old=@{
     'moviehub_nas_guard.py'=@('33e4764e9dbf5467dba12424cd4fffbe64c6c3b2f10fc6de78848aad76cae0d3')
 }
 $test=@{
-    'test_torrent_recovery.py'='de1ec830d66fa580028e3c2bf0baa96efefa44400fde2036766655d0a425a23b'
+    'test_torrent_recovery.py'='859c38ef8d8b8fe072948b3484538b30358e2014835040d779b0ec0b4d7531c3'
     'test_nas_guard.py'='6851fc0df5ac5fc0f5939fa5da8f92546cb43d84577d15ef5f5932243b052d5e'
     'test_direct_recovery.py'='652280c354f8e1e9bf1590188c2efb7eaf61b1371ac17060b1c0c4d5e204351a'
     'test_subtitle_segmentation.py'='6c35ace0a94d80597b54b8278f655912eb3ed002b512f3bbcc55460a17f78c72'

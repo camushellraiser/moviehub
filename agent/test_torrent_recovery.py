@@ -93,13 +93,17 @@ class Recovery(unittest.TestCase):
         # Test the observed video size without creating a multi-GB file.
         self.assertTrue(guard.fits_temporary_size(2099325440,sizes[VIDEO]))
         self.make(VIDEO+'.bc!',b'partial video')
-        self.make(FOLDER+'.piece_part.bc!',b'z'*2050136)
+        boundary=self.make(FOLDER+'.piece_part.bc!',b'z'*2050136)
         spanish=self.make(SPANISH,b's'*148922)
         stale=self.make(SPANISH+'.bc!',b'x'*148992)
         self.assertEqual(guard.scan(self.root,SELECTED,FOLDER,torrent_sizes=sizes)[0],'clear')
         self.assertEqual(spanish.read_bytes(),b's'*148922)
         self.assertEqual(stale.stat().st_size,148992)
         self.assertFalse((self.folder/ENGLISH).exists())
+        # Scale down the boundary file along with the synthetic video size.
+        # Otherwise the boundary itself is invalid and the first reported
+        # conflict depends on directory enumeration order (e.g. NTFS).
+        boundary.write_bytes(b'pieces')
         # A final-sized video still blocks recovery even with both temporaries.
         self.make(VIDEO,b'x'*1000)
         kind,message=guard.scan(self.root,SELECTED,FOLDER,torrent_sizes={**sizes,VIDEO:1000})
